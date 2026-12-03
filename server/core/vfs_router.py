@@ -111,6 +111,9 @@ class PhoneNodeSessionState:
     vdisplay_open: bool = False
     used_in_turn: bool = False
     to_foreground_in_turn: bool = False
+    recent_empty_taps: list[tuple[int, int, str]] = field(default_factory=list)
+    multiapp_pkgs_cache: set[str] | None = None
+    multiapp_checked_at: float = 0.0
 
     def __post_init__(self) -> None:
         if not self.session_id:

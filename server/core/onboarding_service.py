@@ -323,6 +323,23 @@ async def handle_system_config_tool(brain: Any, args: dict[str, Any]) -> dict[st
             return {'ok': False, 'error': f'未提供任何可修改的系统配置字段（支持：{", ".join(sorted(allowed_keys)[:12])} 等）'}
 
         inferred = infer_provider_defaults(patch, store.config)
+        # BUG-2026-11-30-05: optional one-shot sync for small_brain/big_brain when switching primary api_base_url/api_key
+        sync_brains = bool(args.get('sync_brains') or args.get('sync_all_brains') or args.get('sync_all'))
+        if sync_brains and ('api_base_url' in inferred or 'api_key' in inferred):
+            for b_key in ('small_brain', 'big_brain'):
+                cur_b = getattr(store.config, b_key, None)
+                b_dict = dict(inferred.get(b_key)) if isinstance(inferred.get(b_key), dict) else (
+                    cur_b.model_dump() if hasattr(cur_b, 'model_dump') else (dict(cur_b) if isinstance(cur_b, dict) else {})
+                )
+                changed_b = False
+                if 'api_base_url' in inferred and str(b_dict.get('base_url') or '').strip():
+                    b_dict['base_url'] = inferred['api_base_url']
+                    changed_b = True
+                if 'api_key' in inferred and str(b_dict.get('api_key') or '').strip():
+                    b_dict['api_key'] = inferred['api_key']
+                    changed_b = True
+                if changed_b:
+                    inferred[b_key] = b_dict
         model_keys = {'default_model', 'worker_model', 'small_brain', 'big_brain', 'fallback_model'}
         prev_model = store.config.effective_model(big=False) if any(k in model_keys for k in inferred) else ''
         if any(k in model_keys for k in inferred):
@@ -359,12 +376,31 @@ async def handle_system_config_tool(brain: Any, args: dict[str, Any]) -> dict[st
                 'onboarding_completed': store.config.onboarding_completed,
                 'context_by_bot': brain.memory_engine.get_all_bots_context_stats(source='phone'),
             })
-        return {
+        primary_url = str(getattr(store.config, 'api_base_url', '') or '').strip().rstrip('/')
+        sb_url = str(getattr(getattr(store.config, 'small_brain', None), 'base_url', '') or '').strip().rstrip('/')
+        bb_url = str(getattr(getattr(store.config, 'big_brain', None), 'base_url', '') or '').strip().rstrip('/')
+        eff_endpoints = {
+            'primary': {'api_base_url': primary_url, 'default_model': store.config.effective_model(big=False)},
+            'small_brain': {'base_url': sb_url, 'model': store.config.effective_model(big=False)},
+            'big_brain': {'base_url': bb_url, 'model': store.config.effective_model(big=True)},
+        }
+        diverged = [
+            f'{name}({u})' for name, u in (('small_brain', sb_url), ('big_brain', bb_url))
+            if primary_url and u and u != primary_url and u != 'https://api.openai.com/v1'
+        ]
+        res_out: dict[str, Any] = {
             'ok': True,
             'saved': True,
             'changed_keys': sorted(inferred.keys()),
+            'effective_endpoints': eff_endpoints,
             'config': updated,
         }
+        if diverged and ('api_base_url' in inferred or 'small_brain' in inferred or 'big_brain' in inferred):
+            res_out['override_warning'] = (
+                f'注意：以下子脑仍单独覆盖了不同的 base_url：{", ".join(diverged)}（顶层为 {primary_url}）。'
+                '若需全部切换同一渠道，请同时更新 small_brain / big_brain 或传 sync_brains=true。'
+            )
+        return res_out
 
     return {'ok': False, 'error': f'不支持的 system_config action: {action}'}
 

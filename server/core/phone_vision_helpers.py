@@ -336,6 +336,67 @@ async def finalize_phone_vision_and_diff(
         nx_t = int(round(tx * 1000.0 / max(1, w)))
         ny_t = int(round(ty * 1000.0 / max(1, h)))
         res['tap_calibration'] = f'🎯 已点击 TAP({nx_t},{ny_t})'
+    else:
+        nx_t, ny_t = None, None
+
+    # Guardrails for BUG-2026-12-01-02 (intentresolver / empty-tree no-op) & BUG-2026-11-30-04 (empty-tree A<->B blind ping-pong)
+    pkg_low = (pkg or '').strip().lower()
+    is_resolver_pkg = any(k in pkg_low for k in ('intentresolver', 'resolveractivity', 'chooseractivity')) or pkg_low == 'com.android.internal.app'
+    final_cnt_safe = int(node_count or 0)
+    is_tap_like = op in ('tap', 'tap_node', 'click_node', 'tap_and_type', 'long_press')
+    diff_val = float(res.get('frame_diff_pct')) if res.get('frame_diff_pct') is not None else None
+
+    if is_resolver_pkg:
+        res['resolver_blocked'] = True
+        if is_tap_like:
+            res['clicked_effective'] = False
+        res['warning'] = (
+            '检测到系统跨用户应用选择弹窗 (intentresolver)，虚拟屏注入的点击事件无法送达该系统窗口。'
+            '请停止盲点，改用显式组件名 `am start -n <pkg>/<activity>`；若是分身应用 (user 999)，请交由主人主屏操作。'
+        )
+    elif is_tap_like and final_cnt_safe == 0 and res.get('ui_changed') is False and (diff_val is None or diff_val < 0.1):
+        res['clicked_effective'] = False
+        res['empty_tree_noop'] = True
+        res['warning'] = (
+            '点击后画面零变化 (frame_diff_pct≈0) 且 UI 节点树为空 (count=0)，本次点击实际未生效。'
+            '请勿重复盲点同一位置，先用 zoom 放大核对目标或检查是否被系统弹窗阻断。'
+        )
+
+    if hasattr(node_st, 'recent_empty_taps'):
+        if final_cnt_safe > 0 or not is_tap_like or nx_t is None or ny_t is None:
+            if final_cnt_safe > 0:
+                node_st.recent_empty_taps.clear()
+        else:
+            hist = node_st.recent_empty_taps
+            if hist and hist[-1][2] != pkg_low:
+                hist.clear()
+            hist.append((nx_t, ny_t, pkg_low))
+            if len(hist) > 6:
+                del hist[:-6]
+
+            def _near(a: tuple[int, int, str], b: tuple[int, int, str], tol: int = 45) -> bool:
+                return abs(a[0] - b[0]) <= tol and abs(a[1] - b[1]) <= tol
+
+            ping_pong = (
+                len(hist) >= 4
+                and _near(hist[-4], hist[-2])
+                and _near(hist[-3], hist[-1])
+                and not _near(hist[-2], hist[-1], tol=80)
+            )
+            same_spot_stuck = (
+                len(hist) >= 3
+                and _near(hist[-3], hist[-2])
+                and _near(hist[-2], hist[-1])
+                and (diff_val is not None and diff_val < 0.35)
+            )
+            if ping_pong or same_spot_stuck:
+                res['blind_loop_detected'] = True
+                res['clicked_effective'] = False
+                res['warning'] = (
+                    f'⚠️ 自绘空树盲点熔断（包名={pkg or "unknown"}，{"检测到 A↔B 坐标来回横跳" if ping_pong else "连续 3 次同位无变化"}）：'
+                    '请立刻停止继续盲点！先用 phone(op="zoom", box=[...]) 核对画面文字，或改换通道 / 交由主人主屏操作。'
+                )
+
     if scroll_dir:
         res['direction'] = scroll_dir
     if orig_requested_op:

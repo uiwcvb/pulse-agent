@@ -802,8 +802,7 @@ class CanonicalToolHandlersMixin:
 
     async def _tool_schedule(self, args: dict):
         eff = dict(args or {})
-        op = str(eff.get('op') or eff.get('action') or 'list').strip().lower()
-        eff['action'] = op
+        eff['action'] = self.scheduler_engine.infer_schedule_op(eff)
         return await self._tool_blackboard(eff)
 
     async def _tool_reply(self, args: dict):

@@ -757,6 +757,28 @@ class PhoneControllerMixin:
             req_app_chk = str(args.get('app') or args.get('target') or args.get('package') or '').strip()
             res['active_package'] = pkg
             res['launched'] = bool(pkg and pkg != 'unknown' and int(node_count or 0) > 0 and (not req_app_chk or pkg != 'com.android.launcher' or self._matches_requested_app_package(req_app_chk, pkg)))
+            # BUG-2026-12-01-01: lightweight cached MultiApp (user 999) clone check so user-0 alt account isn't mistaken for clone main account
+            if pkg and pkg not in ('unknown', 'com.android.launcher'):
+                now_ts_m = time.time()
+                if node_st.multiapp_pkgs_cache is None or (now_ts_m - float(node_st.multiapp_checked_at or 0.0)) > 900.0:
+                    node_st.multiapp_checked_at = now_ts_m
+                    try:
+                        u_chk = await self._raw_phone_rpc('shell', {'op': 'shell', 'command': 'pm list packages --user 999 2>/dev/null', **rpc_src}, timeout=3.0)
+                        u_out = str((u_chk or {}).get('output') or (u_chk or {}).get('stdout') or '') if isinstance(u_chk, dict) else ''
+                        node_st.multiapp_pkgs_cache = {
+                            ln.strip().removeprefix('package:').strip()
+                            for ln in u_out.splitlines()
+                            if ln.strip().startswith('package:')
+                        }
+                    except Exception:
+                        node_st.multiapp_pkgs_cache = set()
+                if node_st.multiapp_pkgs_cache and pkg in node_st.multiapp_pkgs_cache:
+                    res['multi_app_detected'] = True
+                    res['multi_app_user'] = 999
+                    res['multi_app_warning'] = (
+                        f'检测到 {pkg} 同时存在系统分身 (user 999 MultiApp)；当前虚拟屏打开的是主空间 (user 0) 实例。'
+                        'Android 禁止将 user 999 分身拉入 user 0 虚拟屏，请先核对当前登录账号是否为主人目标账号，如需操作分身请转主人主屏或读通知栏。'
+                    )
         res['settled'] = False if (int(node_count or 0) == 0 and pkg in ('', 'unknown') and op in ('launch', 'open_uri', 'ui_tree', 'tap', 'tap_node')) else int(node_count or 0) >= 3
         if int(node_count or 0) == 0 and pkg in ('', 'unknown') and op in ('launch', 'open_uri', 'ui_tree', 'tap', 'tap_node'):
             res['likely_blank'] = True

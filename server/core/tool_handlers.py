@@ -159,7 +159,7 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
                     self._validate_daily_time_slots(daily_time)
                 except ValueError as e:
                     return {'ok': False, 'error': str(e)}
-            weekdays = str(args.get('weekdays') or '').strip()
+            weekdays = self.scheduler_engine.normalize_weekdays(str(args.get('weekdays') or ''))
             item = {
                 'id': secrets.token_hex(8),
                 'goal': goal[:2000],
@@ -187,69 +187,71 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
             return out
         if action == 'update':
             tid = str(args.get('task_id') or args.get('post_id') or args.get('id') or args.get('title') or args.get('name') or args.get('label') or '').strip()
-            for r in routines:
-                if r['id'] == tid or (tid and tid.lower() in str(r.get('goal') or '').lower()) or (not tid and len(routines) == 1):
-                    if ('goal' in args or 'text' in args) and str(args.get('goal') or args.get('text') or '').strip():
-                        r['goal'] = str(args.get('goal') or args.get('text') or '').strip()[:2000]
-                    if 'bot_id' in args and str(args['bot_id']).strip():
-                        r['bot_id'] = str(args['bot_id']).strip()
-                    if 'daily_time' in args or 'at_time' in args:
-                        new_dt = str(args.get('daily_time') or args.get('at_time') or '').strip()
-                        if new_dt:
-                            try:
-                                self._validate_daily_time_slots(new_dt)
-                            except ValueError as e:
-                                return {'ok': False, 'error': str(e)}
-                        r['daily_time'] = new_dt
-                    if 'weekdays' in args:
-                        r['weekdays'] = str(args['weekdays'] or '').strip()
-                    if 'interval_hours' in args and args['interval_hours'] is not None:
-                        uh = round(max(0.25, min(720.0, float(args['interval_hours']))), 2)
-                        r['interval_hours'] = int(uh) if uh.is_integer() else uh
-                    if isinstance(args.get('merge_with_curiosity'), bool):
-                        r['merge_with_curiosity'] = args['merge_with_curiosity']
-                    if 'enabled' in args and args['enabled'] is not None:
-                        r['enabled'] = bool(args['enabled'])
-                    r['next_run'] = self._compute_next_routine_run(r)
-                    r['next_run_bj'] = self._fmt_bj(r['next_run'])
-                    self.store.save()
-                    self.wake.set()
-                    self._notify_sync_schedules('routine', r['id'])
-                    return {'ok': True, 'updated': True, 'routine': r}
-            for t in timers:
-                if t['id'] == tid:
-                    if 'goal' in args and str(args['goal']).strip():
-                        t['goal'] = str(args['goal']).strip()[:2000]
-                    if 'at_time' in args or 'daily_time' in args:
-                        raw_at = str(args.get('at_time') or args.get('daily_time') or '').strip()
+            r = self.scheduler_engine.match_task_by_id_or_prefix(routines, tid, allow_goal_substr=True)
+            if r is not None:
+                if ('goal' in args or 'text' in args) and str(args.get('goal') or args.get('text') or '').strip():
+                    r['goal'] = str(args.get('goal') or args.get('text') or '').strip()[:2000]
+                if 'bot_id' in args and str(args['bot_id']).strip():
+                    r['bot_id'] = str(args['bot_id']).strip()
+                if 'daily_time' in args or 'at_time' in args:
+                    new_dt = str(args.get('daily_time') or args.get('at_time') or '').strip()
+                    if new_dt:
                         try:
-                            due_val = self._parse_wall_time(raw_at)
+                            self._validate_daily_time_slots(new_dt)
                         except ValueError as e:
                             return {'ok': False, 'error': str(e)}
-                        t['at_time'] = raw_at
-                        t['due_at'] = due_val
-                        t['due_at_bj'] = self._fmt_bj(t['due_at'])
-                    elif 'delay_minutes' in args and args['delay_minutes'] is not None:
-                        t['due_at'] = time.time() + max(1, int(args['delay_minutes'])) * 60
-                        t['due_at_bj'] = self._fmt_bj(t['due_at'])
-                    t['done'] = False
-                    self.store.save()
-                    self.wake.set()
-                    self._notify_sync_schedules('timer', t['id'])
-                    return {'updated': True, 'timer': t}
-            avail_ids = [f"{r['id']}:{str(r.get('goal') or '')[:30]}" for r in routines[:10]] + [f"{t['id']}:{str(t.get('goal') or '')[:30]}" for t in timers[:10]]
-            return {'ok': False, 'error': f'未找到定时任务 "{tid}"（支持传 task_id / post_id / title 关键词）', 'available_tasks': avail_ids}
+                    r['daily_time'] = new_dt
+                if 'weekdays' in args:
+                    r['weekdays'] = self.scheduler_engine.normalize_weekdays(str(args['weekdays'] or ''))
+                if 'interval_hours' in args and args['interval_hours'] is not None:
+                    uh = round(max(0.25, min(720.0, float(args['interval_hours']))), 2)
+                    r['interval_hours'] = int(uh) if uh.is_integer() else uh
+                if isinstance(args.get('merge_with_curiosity'), bool):
+                    r['merge_with_curiosity'] = args['merge_with_curiosity']
+                if 'enabled' in args and args['enabled'] is not None:
+                    r['enabled'] = bool(args['enabled'])
+                r['next_run'] = self._compute_next_routine_run(r)
+                r['next_run_bj'] = self._fmt_bj(r['next_run'])
+                self.store.save()
+                self.wake.set()
+                self._notify_sync_schedules('routine', r['id'])
+                return {'ok': True, 'updated': True, 'routine': r}
+            t = self.scheduler_engine.match_task_by_id_or_prefix(timers, tid, allow_goal_substr=False)
+            if t is not None:
+                if 'goal' in args and str(args['goal']).strip():
+                    t['goal'] = str(args['goal']).strip()[:2000]
+                if 'at_time' in args or 'daily_time' in args:
+                    raw_at = str(args.get('at_time') or args.get('daily_time') or '').strip()
+                    try:
+                        due_val = self._parse_wall_time(raw_at)
+                    except ValueError as e:
+                        return {'ok': False, 'error': str(e)}
+                    t['at_time'] = raw_at
+                    t['due_at'] = due_val
+                    t['due_at_bj'] = self._fmt_bj(t['due_at'])
+                elif 'delay_minutes' in args and args['delay_minutes'] is not None:
+                    t['due_at'] = time.time() + max(1, int(args['delay_minutes'])) * 60
+                    t['due_at_bj'] = self._fmt_bj(t['due_at'])
+                t['done'] = False
+                self.store.save()
+                self.wake.set()
+                self._notify_sync_schedules('timer', t['id'])
+                return {'ok': True, 'updated': True, 'timer': t}
+            avail_ids = [f"{rt['id']}:{str(rt.get('goal') or '')[:30]}" for rt in routines[:10]] + [f"{tm['id']}:{str(tm.get('goal') or '')[:30]}" for tm in timers[:10]]
+            return {'ok': False, 'error': f'未找到定时任务 "{tid}"（支持传 task_id / 8位以上ID前缀 / title 关键词）', 'available_tasks': avail_ids}
         if action == 'remove':
             tid = str(args.get('task_id') or args.get('post_id') or args.get('id') or args.get('title') or args.get('name') or args.get('label') or '').strip()
-            before_n = len(timers) + len(routines)
-            self.store.state['timers'] = [t for t in timers if t['id'] != tid]
-            self.store.state['routines'] = [r for r in routines if r['id'] != tid]
-            existed = (len(self.store.state['timers']) + len(self.store.state['routines'])) < before_n
-            if existed:
+            rm_r = self.scheduler_engine.match_task_by_id_or_prefix(routines, tid, allow_goal_substr=False)
+            rm_t = self.scheduler_engine.match_task_by_id_or_prefix(timers, tid, allow_goal_substr=False) if rm_r is None else None
+            removed_id = (rm_r['id'] if rm_r is not None else (rm_t['id'] if rm_t is not None else ''))
+            if removed_id:
+                self.store.state['timers'] = [t for t in timers if t['id'] != removed_id]
+                self.store.state['routines'] = [r for r in routines if r['id'] != removed_id]
                 self.store.save()
-                self._notify_sync_schedules('all', tid)
+                self._notify_sync_schedules('all', removed_id)
+                return {'ok': True, 'removed': True, 'existed': True, 'task_id': removed_id}
             avail_ids = [f"{r['id']}:{str(r.get('goal') or '')[:30]}" for r in self.store.state['routines'][:10]]
-            return {'ok': existed, 'removed': existed, 'existed': existed, 'task_id': tid, **({'error': f'未找到定时任务 "{tid}"', 'available_tasks': avail_ids} if not existed else {})}
+            return {'ok': False, 'removed': False, 'existed': False, 'task_id': tid, 'error': f'未找到定时任务 "{tid}"', 'available_tasks': avail_ids}
         return {'error': f'未知 schedule_task action: {action}'}
 
     async def _tool_bg_task(self, args: dict):
@@ -798,8 +800,10 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
             eff = {**nested, **eff}
         act = str(eff.get('action') or eff.get('op') or 'read').strip().lower()
         eff['action'] = act
-        if act in ('add_routine', 'update_routine', 'remove_routine', 'list_routines'):
-            mapped = {'add_routine': 'add_routine', 'update_routine': 'update', 'remove_routine': 'remove', 'list_routines': 'list'}[act]
+        if act == 'list_routines':
+            return self.scheduler_engine.decorate_schedule_view(compact_routines_only=True)
+        if act in ('add_routine', 'update_routine', 'remove_routine'):
+            mapped = {'add_routine': 'add_routine', 'update_routine': 'update', 'remove_routine': 'remove'}[act]
             eff['action'] = mapped
             return await self._tool_schedule_task(eff)
         if not eff.get('text') and not eff.get('content'):
@@ -821,7 +825,13 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
                 })
             eff['alarm'] = True
             eff['action'] = 'schedule'
-        return await self.blackboard_engine.execute(eff)
+        res_bb = await self.blackboard_engine.execute(eff)
+        if act == 'cancel' and isinstance(res_bb, dict) and not res_bb.get('ok'):
+            if str(eff.get('task_id') or eff.get('post_id') or eff.get('id') or '').strip():
+                rm_res = await self._tool_schedule_task({**eff, 'action': 'remove'})
+                if isinstance(rm_res, dict) and rm_res.get('ok'):
+                    return {**rm_res, 'cancelled_via': 'routine_or_timer_fallback'}
+        return res_bb
 
     async def _tool_peek_bots(self, args: dict):
         return self.blackboard_engine.peek_bots(args)

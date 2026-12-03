@@ -108,6 +108,99 @@ class SchedulerEngine:
         return dt.timestamp()
 
     @staticmethod
+    def normalize_weekdays(raw: str) -> str:
+        """Normalize weekday specs (`一,二,三,四`, `周一至周五`, `工作日`, `1-5`, `1,2,3,4,5,6,0`) to canonical ISO `1..7` csv."""
+        s = str(raw or '').strip()
+        if not s:
+            return ''
+        low = s.lower()
+        if low in ('all', '*', 'everyday', 'daily', '每天', '每日'):
+            return ''
+        if any(k in low for k in ('工作日', 'weekday', 'weekdays', 'workday', 'mon-fri')):
+            return '1,2,3,4,5'
+        if any(k in low for k in ('周末', 'weekend', 'sat-sun')):
+            return '6,7'
+        cn_map = {
+            '一': '1', '二': '2', '三': '3', '四': '4', '五': '5', '六': '6', '日': '7', '天': '7', '末': '7',
+            'mon': '1', 'tue': '2', 'wed': '3', 'thu': '4', 'fri': '5', 'sat': '6', 'sun': '7',
+        }
+        norm = low
+        for tok in ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'):
+            norm = norm.replace(tok, tok[:3])
+        for k, v in cn_map.items():
+            norm = norm.replace(k, v)
+        norm = norm.replace('星期', '').replace('周', '').replace('礼拜', '').replace('至', '-').replace('到', '-').replace('~', '-').replace('～', '-')
+        days: set[int] = set()
+        for m in re.finditer(r'([0-7])\s*-\s*([0-7])', norm):
+            a, b = int(m.group(1)), int(m.group(2))
+            a = 7 if a == 0 else a
+            b = 7 if b == 0 else b
+            if 1 <= a <= 7 and 1 <= b <= 7:
+                if a <= b:
+                    days.update(range(a, b + 1))
+                else:
+                    days.update(range(a, 8))
+                    days.update(range(1, b + 1))
+        stripped_ranges = re.sub(r'[0-7]\s*-\s*[0-7]', '', norm)
+        for ch in re.findall(r'[0-7]', stripped_ranges):
+            d = int(ch)
+            days.add(7 if d == 0 else d)
+        if not days:
+            return s
+        return ','.join(str(d) for d in sorted(days))
+
+    @staticmethod
+    def infer_schedule_op(args: dict) -> str:
+        """Infer intended schedule op when caller omits `op`/`action` so write requests never silently fall back to `list`."""
+        explicit = str(args.get('op') or args.get('action') or '').strip().lower()
+        if explicit:
+            return explicit
+        def _truthy(val) -> bool:
+            if isinstance(val, bool):
+                return val
+            return str(val or '').strip().lower() in ('true', '1', 'yes')
+        if _truthy(args.get('add_routine')):
+            return 'add_routine'
+        if _truthy(args.get('remove_routine')) or _truthy(args.get('delete_routine')):
+            return 'remove_routine'
+        if _truthy(args.get('update_routine')):
+            return 'update_routine'
+        has_tid = bool(str(args.get('task_id') or args.get('post_id') or args.get('id') or '').strip())
+        has_update_fields = any(
+            args.get(k) is not None and str(args.get(k)).strip() != ''
+            for k in ('daily_time', 'at_time', 'weekdays', 'text', 'goal', 'enabled', 'interval_hours', 'merge_with_curiosity')
+        )
+        if has_tid and has_update_fields:
+            return 'update_routine'
+        has_content = bool(str(args.get('text') or args.get('goal') or args.get('title') or args.get('content') or '').strip())
+        if not has_tid and has_content:
+            if any(args.get(k) not in (None, '') for k in ('daily_time', 'weekdays', 'interval_hours')):
+                return 'add_routine'
+            if any(args.get(k) not in (None, '') for k in ('when', 'run_at', 'at', 'delay_minutes', 'delay_seconds', 'at_time', 'cron_expr')):
+                return 'schedule'
+        return 'list'
+
+    @staticmethod
+    def match_task_by_id_or_prefix(items: list[dict], tid: str, *, allow_goal_substr: bool = False) -> dict | None:
+        """Match a routine/timer by exact id, unique >=8-char id prefix, or optional goal substring."""
+        key = str(tid or '').strip()
+        if not key:
+            return items[0] if len(items) == 1 else None
+        for item in items:
+            if str(item.get('id') or '') == key:
+                return item
+        if len(key) >= 8:
+            prefix_hits = [item for item in items if str(item.get('id') or '').startswith(key)]
+            if len(prefix_hits) == 1:
+                return prefix_hits[0]
+        if allow_goal_substr:
+            low = key.lower()
+            for item in items:
+                if low in str(item.get('goal') or '').lower():
+                    return item
+        return None
+
+    @staticmethod
     def _compute_next_routine_ts(
         r: dict,
         now_ts: float | None = None,
@@ -121,7 +214,7 @@ class SchedulerEngine:
             except ValueError:
                 slots = []
             if slots:
-                wk_raw = str(r.get('weekdays') or '').strip().lower()
+                wk_raw = SchedulerEngine.normalize_weekdays(str(r.get('weekdays') or '')).lower()
                 allowed_days = set(range(1, 8))
                 if wk_raw and wk_raw not in ('all', '*', 'everyday', '每天'):
                     parsed_days = {int(x) for x in re.findall(r'[1-7]', wk_raw)}
@@ -302,11 +395,15 @@ class SchedulerEngine:
             },
         }
 
-    def decorate_schedule_view(self) -> dict:
+    def decorate_schedule_view(self, *, compact_routines_only: bool = False) -> dict:
         timers = self.store.state.setdefault('timers', [])
         routines = self.store.state.setdefault('routines', [])
+        active_timers = [t for t in timers if not t.get('done')]
+        done_timers = [t for t in timers if t.get('done')]
+        shown_timers = active_timers + done_timers[-5:]
+        hidden_done_timers = max(0, len(done_timers) - 5)
         t_view = []
-        for t in timers:
+        for t in shown_timers:
             t_view.append({
                 **t,
                 'due_at_bj': self.fmt_bj(t.get('due_at')),
@@ -336,24 +433,50 @@ class SchedulerEngine:
                 sched_state = 'queued_catchup'
             else:
                 sched_state = 'scheduled'
-            r_view.append({
-                **r,
-                'schedule_mode': mode_desc,
-                'schedule_state': sched_state,
-                'overdue_seconds': overdue_s,
-                'next_run_bj': self.fmt_bj(r.get('next_run')),
-                'last_run_bj': self.fmt_bj(r.get('last_run')),
-            })
+            if compact_routines_only:
+                raw_goal = str(r.get('goal') or '')
+                r_view.append({
+                    'id': r.get('id', ''),
+                    'bot_id': r.get('bot_id', 'companion'),
+                    'enabled': bool(r.get('enabled', True)),
+                    'daily_time': r.get('daily_time', ''),
+                    'weekdays': r.get('weekdays', ''),
+                    'interval_hours': r.get('interval_hours', 24),
+                    'schedule_mode': mode_desc,
+                    'schedule_state': sched_state,
+                    'next_run_bj': self.fmt_bj(r.get('next_run')),
+                    'last_run_bj': self.fmt_bj(r.get('last_run')),
+                    'goal': (raw_goal[:240] + '…') if len(raw_goal) > 240 else raw_goal,
+                })
+            else:
+                r_view.append({
+                    **r,
+                    'schedule_mode': mode_desc,
+                    'schedule_state': sched_state,
+                    'overdue_seconds': overdue_s,
+                    'next_run_bj': self.fmt_bj(r.get('next_run')),
+                    'last_run_bj': self.fmt_bj(r.get('last_run')),
+                })
         if changed:
             self.store.save()
+        if compact_routines_only:
+            return {
+                'ok': True,
+                'now_bj': self.fmt_bj(now_t),
+                'count': len(r_view),
+                'routines': r_view,
+            }
         start_h, end_h = self.get_quiet_window()
-        return {
+        out = {
             'now_bj': self.fmt_bj(now_t),
             'quiet_window': {'start_hour': start_h, 'end_hour': end_h, 'in_quiet_hours': self.is_quiet_hour(now_t)},
             'builtin_polls': [self.build_curiosity_poll_view(now_t)],
             'timers': t_view,
             'routines': r_view,
         }
+        if hidden_done_timers:
+            out['completed_timers_hidden'] = hidden_done_timers
+        return out
 
     async def handle_tool(self, args: dict, default_bot_id: str) -> dict:
         action = str(args.get('action') or 'list').strip().lower()
