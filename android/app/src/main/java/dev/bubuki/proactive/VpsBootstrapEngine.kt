@@ -294,20 +294,7 @@ internal object VpsBootstrapEngine {
             sess.connect(20_000)
 
             val sudo = if (cleanUser == "root") "" else "sudo -n "
-            val preflightCmd = """
-                set -eu
-                ${sudo}true || { echo "NEED_ROOT_OR_PASSWORDLESS_SUDO"; exit 1; }
-                command -v apt-get >/dev/null 2>&1 || { echo "UNSUPPORTED_DISTRO_NEED_APT"; exit 1; }
-                ${sudo}sh -c '
-                  MEM=$(free -m | awk "/^Mem:/{print \$2}")
-                  SWP=$(swapon --show --noheadings | wc -l)
-                  if [ "${'$'}{MEM:-0}" -lt 1900 ] && [ "${'$'}{SWP:-0}" -eq 0 ] && [ ! -f /swapfile ]; then
-                    (fallocate -l 1536M /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1536 status=none)
-                    chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile || true
-                  fi
-                '
-                echo "PREFLIGHT_OK"
-            """.trimIndent()
+            val preflightCmd = buildPreflightScript(sudo)
             val (rc1, out1) = execSsh(sess, preflightCmd, 90_000)
             if (rc1 != 0 || !out1.contains("PREFLIGHT_OK")) {
                 return@withContext VpsDeployResult(
@@ -321,18 +308,7 @@ internal object VpsBootstrapEngine {
             }
 
             onProgress(VpsDeployProgress(2, totalSteps, "安装 Python、Nginx${if (params.installCloudDesktop) " 与 Xvfb 云桌面组件" else ""}…", "正在 apt-get 安装运行依赖（首次约 1–2 分钟）"))
-            val desktopPkgs = if (params.installCloudDesktop) {
-                "xvfb openbox xdotool scrot imagemagick dbus-x11 xauth xclip x11-utils fonts-noto-cjk tmux"
-            } else ""
-            val pkgCmd = """
-                set -eu
-                ${sudo}sh -c '
-                  export DEBIAN_FRONTEND=noninteractive
-                  apt-get update -y -qq
-                  apt-get install -y -qq git python3 python3-venv python3-pip nginx openssl curl ca-certificates $desktopPkgs
-                '
-                echo "PKGS_OK"
-            """.trimIndent()
+            val pkgCmd = buildPkgInstallScript(sudo, params.installCloudDesktop)
             val (rc2, out2) = execSsh(sess, pkgCmd, 360_000)
             if (rc2 != 0 || !out2.contains("PKGS_OK")) {
                 return@withContext VpsDeployResult(ok = false, error = "安装系统依赖失败: ${out2.takeLast(300)}")
@@ -340,35 +316,7 @@ internal object VpsBootstrapEngine {
 
             onProgress(VpsDeployProgress(3, totalSteps, "拉取 Pulse Agent 源码并初始化 Python 环境…"))
             val repoB64 = Base64.encodeToString(params.repoUrl.trim().toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-            val cloneCmd = """
-                set -eu
-                ${sudo}sh -s <<'REMOTE_CLONE'
-                set -eu
-                REPO=$(printf '%s' '$repoB64' | base64 -d)
-                install -d -m 755 /opt/proactive-agent /opt/proactive-agent/data
-                if [ -d /opt/proactive-agent/src/.git ]; then
-                  git -C /opt/proactive-agent/src pull --ff-only || true
-                else
-                  rm -rf /opt/proactive-agent/src
-                  git clone --depth 1 "${'$'}REPO" /opt/proactive-agent/src
-                fi
-                rm -rf /opt/proactive-agent/server /opt/proactive-agent/.agents
-                cp -r /opt/proactive-agent/src/server /opt/proactive-agent/server
-                if [ -d /opt/proactive-agent/src/.agents ]; then cp -r /opt/proactive-agent/src/.agents /opt/proactive-agent/.agents; fi
-                if ! id proactive-agent >/dev/null 2>&1; then useradd --system --home-dir /opt/proactive-agent/data --shell /usr/sbin/nologin proactive-agent; fi
-                chown -R proactive-agent:proactive-agent /opt/proactive-agent/data
-                chmod 700 /opt/proactive-agent/data
-                if [ ! -s /opt/proactive-agent/data/device-token ]; then
-                  openssl rand -hex 24 > /opt/proactive-agent/data/device-token
-                  chown proactive-agent:proactive-agent /opt/proactive-agent/data/device-token
-                  chmod 600 /opt/proactive-agent/data/device-token
-                fi
-                chmod -R a+rX /opt/proactive-agent/server /opt/proactive-agent/.agents || true
-                if [ ! -x /opt/proactive-agent/venv/bin/python ]; then python3 -m venv /opt/proactive-agent/venv; fi
-                /opt/proactive-agent/venv/bin/pip install --disable-pip-version-check -q -r /opt/proactive-agent/server/requirements.txt
-                REMOTE_CLONE
-                echo "HUB_VENV_OK"
-            """.trimIndent()
+            val cloneCmd = buildCloneAndVenvScript(sudo, repoB64)
             val (rc3, out3) = execSsh(sess, cloneCmd, 360_000)
             if (rc3 != 0 || !out3.contains("HUB_VENV_OK")) {
                 return@withContext VpsDeployResult(ok = false, error = "拉取代码或安装 Python 依赖失败: ${out3.takeLast(320)}")
@@ -377,85 +325,8 @@ internal object VpsBootstrapEngine {
             onProgress(VpsDeployProgress(4, totalSteps, "启动中枢大脑服务与 Nginx WebSocket 网关…"))
             val pubUrlB64 = Base64.encodeToString("http://$cleanHost/proactive-agent".toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
             val hostB64 = Base64.encodeToString(cleanHost.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-            val hubStartCmd = """
-                set -eu
-                ${sudo}sh -s <<'REMOTE_HUB'
-                set -eu
-                PUB_URL=$(printf '%s' '$pubUrlB64' | base64 -d)
-                HOST_VAL=$(printf '%s' '$hostB64' | base64 -d)
-                cat > /etc/systemd/system/proactive-agent.service <<UNIT
-[Unit]
-Description=Proactive Personal Agent Hub
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=proactive-agent
-Group=proactive-agent
-WorkingDirectory=/opt/proactive-agent/server
-Environment=AGENT_DATA_DIR=/opt/proactive-agent/data
-Environment=PYTHONDONTWRITEBYTECODE=1
-Environment=PYTHONUNBUFFERED=1
-Environment=BRAIN_ENGINE=legacy
-Environment=DS_CLAW_PUBLIC_URL=${'$'}PUB_URL
-Environment=PUBLIC_BLOCKED_HOSTS=${'$'}HOST_VAL
-ExecStart=/opt/proactive-agent/venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 18190 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --root-path /proactive-agent --no-access-log
-Restart=on-failure
-RestartSec=5
-UMask=0077
-MemoryMax=1280M
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-                mkdir -p /etc/nginx/snippets
-                cat > /etc/nginx/snippets/proactive-agent.conf <<'NGINX'
-location = /proactive-agent { return 301 /proactive-agent/; }
-location ^~ /proactive-agent/ {
-    proxy_pass http://127.0.0.1:18190/;
-    proxy_http_version 1.1;
-    proxy_set_header Host ${'$'}host;
-    proxy_set_header X-Real-IP ${'$'}remote_addr;
-    proxy_set_header X-Forwarded-For ${'$'}proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto ${'$'}scheme;
-    proxy_set_header Upgrade ${'$'}http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 180s;
-    proxy_send_timeout 180s;
-    proxy_buffering off;
-    client_max_body_size 12m;
-}
-NGINX
-                /opt/proactive-agent/venv/bin/python - <<'PY'
-from pathlib import Path
-import re
-cands = [Path('/etc/nginx/sites-available/default')] + sorted(Path('/etc/nginx/conf.d').glob('*.conf'))
-target = next((p for p in cands if p.is_file() and re.search(r'(?m)^\s*server\s*\{', p.read_text())), None)
-if target is not None:
-    txt = target.read_text()
-    inc = '    include /etc/nginx/snippets/proactive-agent.conf;\n'
-    if 'proactive-agent.conf' not in txt:
-        m = re.search(r'(?m)^\s*server\s*\{', txt)
-        if m:
-            bak = Path('/opt/proactive-agent/nginx-' + target.name + '.bak')
-            if not bak.exists():
-                bak.write_text(txt)
-            target.write_text(txt[:m.end()] + '\n' + inc + txt[m.end():])
-PY
-                nginx -t && systemctl enable --now nginx && systemctl reload nginx
-                systemctl daemon-reload
-                systemctl enable --now proactive-agent.service
-                systemctl restart proactive-agent.service
-                REMOTE_HUB
-                for i in $(seq 1 20); do
-                  curl -fsS http://127.0.0.1:18190/health >/dev/null 2>&1 && break
-                  sleep 1
-                done
-                curl -fsS http://127.0.0.1:18190/health >/dev/null
-                echo "HUB_LIVE_OK"
-            """.trimIndent()
-            val (rc4, out4) = execSsh(sess, hubStartCmd, 120_000)
+            val hubStartCmd = buildHubStartScript(sudo, pubUrlB64, hostB64)
+            val (rc4, out4) = execSsh(sess, hubStartCmd, 150_000)
             if (rc4 != 0 || !out4.contains("HUB_LIVE_OK")) {
                 return@withContext VpsDeployResult(ok = false, error = "启动中枢或 Nginx 失败: ${out4.takeLast(320)}")
             }
@@ -463,78 +334,7 @@ PY
             var cloudDesktopReady = false
             if (params.installCloudDesktop) {
                 onProgress(VpsDeployProgress(5, totalSteps, "搭建 24/7 云端桌面 (Xvfb + Chromium + 终端)…", "首次安装 Playwright Chromium 可能需要 1–3 分钟"))
-                val desktopCmd = """
-                    set -eu
-                    ${sudo}sh -c '
-                      install -d -m 755 /opt/proactive-agent/cloud-computer/core /opt/proactive-agent/cloud-computer/desktop-home/workspace /opt/proactive-agent/cloud-computer/desktop-home/Downloads /opt/proactive-agent/browser-runtime /run/proactive-desktop
-                      (id -u proactive-desktop >/dev/null 2>&1 || useradd -r -M -d /opt/proactive-agent/cloud-computer/desktop-home -s /bin/bash proactive-desktop)
-                      for f in computer-openbox.xml computer_api.py computer_browser.py computer_desktop.py computer_files.py computer_models.py computer_requirements.txt computer_runtime.py computer_security.py computer_shell.py sandbox.py; do
-                        if [ -f "/opt/proactive-agent/server/${'$'}f" ]; then cp "/opt/proactive-agent/server/${'$'}f" "/opt/proactive-agent/cloud-computer/${'$'}f"; fi
-                      done
-                      for cf in __init__.py search_engine.py; do
-                        if [ -f "/opt/proactive-agent/server/core/${'$'}cf" ]; then cp "/opt/proactive-agent/server/core/${'$'}cf" "/opt/proactive-agent/cloud-computer/core/${'$'}cf"; fi
-                      done
-                      if [ -d /opt/proactive-agent/server/cloud_os ]; then
-                        rm -rf /opt/proactive-agent/cloud-computer/cloud_os
-                        cp -r /opt/proactive-agent/server/cloud_os /opt/proactive-agent/cloud-computer/cloud_os
-                      fi
-                      chown -R proactive-desktop:proactive-desktop /opt/proactive-agent/cloud-computer/desktop-home /run/proactive-desktop
-                      chmod 0750 /opt/proactive-agent/cloud-computer/desktop-home /run/proactive-desktop
-                      chmod -R a+rX /opt/proactive-agent/cloud-computer
-                      if [ ! -x /opt/proactive-agent/desktop-venv/bin/python ]; then python3 -m venv /opt/proactive-agent/desktop-venv; fi
-                      /opt/proactive-agent/desktop-venv/bin/pip install -q -r /opt/proactive-agent/cloud-computer/computer_requirements.txt
-                      export PLAYWRIGHT_BROWSERS_PATH=/opt/proactive-agent/browser-runtime
-                      (/opt/proactive-agent/desktop-venv/bin/python -m playwright install chromium --with-deps || /opt/proactive-agent/desktop-venv/bin/python -m playwright install chromium || true)
-                      chmod -R a+rX /opt/proactive-agent/desktop-venv /opt/proactive-agent/browser-runtime
-                      if [ ! -s /opt/proactive-agent/data/computer-token ]; then
-                        openssl rand -hex 24 > /opt/proactive-agent/data/computer-token
-                        chown proactive-desktop:proactive-desktop /opt/proactive-agent/data/computer-token
-                        chmod 600 /opt/proactive-agent/data/computer-token
-                      fi
-                      cat > /etc/systemd/system/proactive-desktop.service <<UNIT
-[Unit]
-Description=Proactive Agent Isolated Cloud Desktop Service
-After=network.target
-
-[Service]
-Type=simple
-User=proactive-desktop
-Group=proactive-desktop
-RuntimeDirectory=proactive-desktop
-RuntimeDirectoryMode=0750
-WorkingDirectory=/opt/proactive-agent/cloud-computer
-Environment=HOME=/opt/proactive-agent/cloud-computer/desktop-home
-Environment=USER=proactive-desktop
-Environment=XDG_RUNTIME_DIR=/run/proactive-desktop
-Environment=LANG=C.UTF-8
-Environment=LC_ALL=C.UTF-8
-Environment=PYTHONPATH=/opt/proactive-agent/cloud-computer
-Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/proactive-agent/browser-runtime
-Environment=COMPUTER_XAUTH_EXECUTABLE=/usr/bin/xauth
-Environment=COMPUTER_HOST=127.0.0.1
-Environment=COMPUTER_PORT=18193
-Environment=COMPUTER_TOKEN_FILE=/opt/proactive-agent/data/computer-token
-MemoryMax=2560M
-CPUQuota=200%
-ExecStart=/opt/proactive-agent/desktop-venv/bin/python /opt/proactive-agent/cloud-computer/computer_runtime.py
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-                      systemctl daemon-reload
-                      systemctl enable --now proactive-desktop.service
-                      systemctl restart proactive-desktop.service
-                    '
-                    COMP_TOK=$(${sudo}cat /opt/proactive-agent/data/computer-token)
-                    for i in $(seq 1 15); do
-                      curl -sf -H "Authorization: Bearer ${'$'}COMP_TOK" http://127.0.0.1:18193/status >/dev/null 2>&1 && break
-                      sleep 1
-                    done
-                    curl -sf -H "Authorization: Bearer ${'$'}COMP_TOK" http://127.0.0.1:18193/status >/dev/null
-                    echo "CLOUD_DESKTOP_OK"
-                """.trimIndent()
+                val desktopCmd = buildCloudDesktopScript(sudo)
                 val (rc5, out5) = execSsh(sess, desktopCmd, 480_000)
                 cloudDesktopReady = rc5 == 0 && out5.contains("CLOUD_DESKTOP_OK")
             }
@@ -545,35 +345,7 @@ UNIT
                 .put("api_key", params.apiKey.trim())
                 .put("default_model", params.defaultModel.trim().ifBlank { "deepseek-chat" })
             val apiCfgB64 = Base64.encodeToString(apiCfgJson.toString().toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-            val syncCmd = """
-                set -eu
-                DEV_TOK=$(${sudo}cat /opt/proactive-agent/data/device-token)
-                COMP_TOK=$(${sudo}sh -c 'cat /opt/proactive-agent/data/computer-token 2>/dev/null || true')
-                export DEV_TOK COMP_TOK
-                /opt/proactive-agent/venv/bin/python - <<'PY'
-import base64, json, os, urllib.request
-patch = json.loads(base64.b64decode('$apiCfgB64').decode('utf-8'))
-model = patch.get('default_model') or 'deepseek-chat'
-patch['small_brain'] = {'base_url': patch['api_base_url'], 'api_key': patch['api_key'], 'model': model}
-patch['big_brain'] = {'base_url': patch['api_base_url'], 'api_key': patch['api_key'], 'model': model}
-comp_tok = os.environ.get('COMP_TOK', '').strip()
-dev_tok = os.environ.get('DEV_TOK', '').strip()
-if '$cloudDesktopReady'.lower() == 'true' and comp_tok:
-    patch['cloud_computer_mode'] = 'http'
-    patch['cloud_computer_url'] = 'http://127.0.0.1:18193'
-    patch['cloud_computer_token'] = comp_tok
-    patch['cloud_computer_status'] = 'ready'
-req = urllib.request.Request(
-    'http://127.0.0.1:18190/api/config',
-    data=json.dumps(patch).encode('utf-8'),
-    headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + dev_tok},
-    method='POST',
-)
-with urllib.request.urlopen(req, timeout=20) as resp:
-    assert resp.status == 200
-print('__TOKEN_BEGIN__' + dev_tok + '__TOKEN_END__')
-PY
-            """.trimIndent()
+            val syncCmd = buildConfigSyncScript(sudo, apiCfgB64, cloudDesktopReady)
             val (rc6, out6) = execSsh(sess, syncCmd, 60_000)
             val m = Regex("__TOKEN_BEGIN__([A-Za-z0-9_\\-]+)__TOKEN_END__").find(out6)
             val deviceToken = m?.groupValues?.get(1)?.trim().orEmpty()
@@ -602,6 +374,263 @@ PY
             runCatching { session?.disconnect() }
         }
     }
+
+    internal fun buildPreflightScript(sudo: String): String = """
+        |set -eu
+        |${sudo}true || { echo "NEED_ROOT_OR_PASSWORDLESS_SUDO"; exit 1; }
+        |command -v apt-get >/dev/null 2>&1 || { echo "UNSUPPORTED_DISTRO_NEED_APT"; exit 1; }
+        |${sudo}sh -c '
+        |  MEM=${'$'}(free -m | awk "/^Mem:/{print \$2}")
+        |  SWP=${'$'}(swapon --show --noheadings | wc -l)
+        |  if [ "${'$'}{MEM:-0}" -lt 1900 ] && [ "${'$'}{SWP:-0}" -eq 0 ] && [ ! -f /swapfile ]; then
+        |    (fallocate -l 1536M /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1536 status=none)
+        |    chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile || true
+        |  fi
+        |'
+        |echo "PREFLIGHT_OK"
+    """.trimMargin("|")
+
+    internal fun buildPkgInstallScript(sudo: String, installCloudDesktop: Boolean): String {
+        val desktopPkgs = if (installCloudDesktop) {
+            "xvfb openbox xdotool scrot imagemagick dbus-x11 xauth xclip x11-utils fonts-noto-cjk tmux"
+        } else ""
+        return """
+            |set -eu
+            |${sudo}sh -c '
+            |  export DEBIAN_FRONTEND=noninteractive
+            |  apt-get update -y -qq
+            |  apt-get install -y -qq git python3 python3-venv python3-pip nginx openssl curl ca-certificates $desktopPkgs
+            |'
+            |echo "PKGS_OK"
+        """.trimMargin("|")
+    }
+
+    internal fun buildCloneAndVenvScript(sudo: String, repoB64: String): String = """
+        |set -eu
+        |${sudo}sh -s <<'REMOTE_CLONE'
+        |set -eu
+        |REPO=${'$'}(printf '%s' '$repoB64' | base64 -d)
+        |install -d -m 755 /opt/proactive-agent /opt/proactive-agent/data
+        |if [ -d /opt/proactive-agent/src/.git ]; then
+        |  git -C /opt/proactive-agent/src -c http.version=HTTP/1.1 pull --ff-only || true
+        |else
+        |  rm -rf /opt/proactive-agent/src
+        |  for i in 1 2 3; do
+        |    git -c http.version=HTTP/1.1 clone --depth 1 "${'$'}REPO" /opt/proactive-agent/src && break
+        |    rm -rf /opt/proactive-agent/src
+        |    sleep 2
+        |  done
+        |  test -d /opt/proactive-agent/src/server
+        |fi
+        |rm -rf /opt/proactive-agent/server /opt/proactive-agent/.agents
+        |cp -r /opt/proactive-agent/src/server /opt/proactive-agent/server
+        |if [ -d /opt/proactive-agent/src/.agents ]; then cp -r /opt/proactive-agent/src/.agents /opt/proactive-agent/.agents; fi
+        |if ! id proactive-agent >/dev/null 2>&1; then useradd --system --home-dir /opt/proactive-agent/data --shell /usr/sbin/nologin proactive-agent; fi
+        |chown -R proactive-agent:proactive-agent /opt/proactive-agent/data
+        |chmod 700 /opt/proactive-agent/data
+        |if [ ! -s /opt/proactive-agent/data/device-token ]; then
+        |  openssl rand -hex 24 > /opt/proactive-agent/data/device-token
+        |  chown proactive-agent:proactive-agent /opt/proactive-agent/data/device-token
+        |  chmod 600 /opt/proactive-agent/data/device-token
+        |fi
+        |chmod -R a+rX /opt/proactive-agent/server /opt/proactive-agent/.agents || true
+        |if [ ! -x /opt/proactive-agent/venv/bin/python ]; then python3 -m venv /opt/proactive-agent/venv; fi
+        |/opt/proactive-agent/venv/bin/pip install --disable-pip-version-check --retries 2 --resume-retries 3 --timeout 20 -q -r /opt/proactive-agent/server/requirements.txt || /opt/proactive-agent/venv/bin/pip install --disable-pip-version-check --retries 5 --resume-retries 5 --timeout 30 -q -i https://pypi.tuna.tsinghua.edu.cn/simple -r /opt/proactive-agent/server/requirements.txt
+        |REMOTE_CLONE
+        |echo "HUB_VENV_OK"
+    """.trimMargin("|")
+
+    internal fun buildHubStartScript(sudo: String, pubUrlB64: String, hostB64: String): String = """
+        |set -eu
+        |${sudo}sh -s <<'REMOTE_HUB'
+        |set -eu
+        |PUB_URL=${'$'}(printf '%s' '$pubUrlB64' | base64 -d)
+        |HOST_VAL=${'$'}(printf '%s' '$hostB64' | base64 -d)
+        |cat > /etc/systemd/system/proactive-agent.service <<UNIT
+        |[Unit]
+        |Description=Proactive Personal Agent Hub
+        |After=network-online.target
+        |Wants=network-online.target
+        |
+        |[Service]
+        |Type=simple
+        |User=proactive-agent
+        |Group=proactive-agent
+        |WorkingDirectory=/opt/proactive-agent/server
+        |Environment=AGENT_DATA_DIR=/opt/proactive-agent/data
+        |Environment=PYTHONDONTWRITEBYTECODE=1
+        |Environment=PYTHONUNBUFFERED=1
+        |Environment=BRAIN_ENGINE=legacy
+        |Environment=DS_CLAW_PUBLIC_URL=${'$'}PUB_URL
+        |Environment=PUBLIC_BLOCKED_HOSTS=${'$'}HOST_VAL
+        |ExecStart=/opt/proactive-agent/venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 18190 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --root-path /proactive-agent --no-access-log
+        |Restart=on-failure
+        |RestartSec=5
+        |UMask=0077
+        |MemoryMax=1280M
+        |
+        |[Install]
+        |WantedBy=multi-user.target
+        |UNIT
+        |mkdir -p /etc/nginx/snippets /etc/nginx/conf.d
+        |cat > /etc/nginx/snippets/proactive-agent.conf <<'NGINX'
+        |location = /proactive-agent { return 301 /proactive-agent/; }
+        |location ^~ /proactive-agent/ {
+        |    proxy_pass http://127.0.0.1:18190/;
+        |    proxy_http_version 1.1;
+        |    proxy_set_header Host ${'$'}host;
+        |    proxy_set_header X-Real-IP ${'$'}remote_addr;
+        |    proxy_set_header X-Forwarded-For ${'$'}proxy_add_x_forwarded_for;
+        |    proxy_set_header X-Forwarded-Proto ${'$'}scheme;
+        |    proxy_set_header Upgrade ${'$'}http_upgrade;
+        |    proxy_set_header Connection "upgrade";
+        |    proxy_read_timeout 180s;
+        |    proxy_send_timeout 180s;
+        |    proxy_buffering off;
+        |    client_max_body_size 12m;
+        |}
+        |NGINX
+        |/opt/proactive-agent/venv/bin/python - <<'PY'
+        |from pathlib import Path
+        |import re
+        |cands = [Path('/etc/nginx/sites-available/default')] + sorted(Path('/etc/nginx/conf.d').glob('*.conf'))
+        |target = next((p for p in cands if p.is_file() and re.search(r'(?m)^\s*server\s*\{', p.read_text())), None)
+        |if target is not None:
+        |    txt = target.read_text()
+        |    inc = '    include /etc/nginx/snippets/proactive-agent.conf;\n'
+        |    if 'proactive-agent.conf' not in txt:
+        |        m = re.search(r'(?m)^\s*server\s*\{', txt)
+        |        if m:
+        |            bak = Path('/opt/proactive-agent/nginx-' + target.name + '.bak')
+        |            if not bak.exists():
+        |                bak.write_text(txt)
+        |            target.write_text(txt[:m.end()] + '\n' + inc + txt[m.end():])
+        |    se = Path('/etc/nginx/sites-enabled/default')
+        |    if target == Path('/etc/nginx/sites-available/default') and se.parent.is_dir() and not se.exists():
+        |        se.symlink_to(target)
+        |else:
+        |    Path('/etc/nginx/conf.d/proactive-agent-default.conf').write_text(
+        |        'server {\n    listen 80 default_server;\n    listen [::]:80 default_server;\n    server_name _;\n    include /etc/nginx/snippets/proactive-agent.conf;\n}\n'
+        |    )
+        |PY
+        |nginx -t && systemctl enable --now nginx && systemctl reload nginx
+        |systemctl daemon-reload
+        |systemctl enable --now proactive-agent.service
+        |systemctl restart proactive-agent.service
+        |REMOTE_HUB
+        |for i in ${'$'}(seq 1 45); do
+        |  curl -fsS http://127.0.0.1:18190/health >/dev/null 2>&1 && break
+        |  sleep 1
+        |done
+        |curl -fsS http://127.0.0.1:18190/health >/dev/null
+        |echo "HUB_LIVE_OK"
+    """.trimMargin("|")
+
+    internal fun buildCloudDesktopScript(sudo: String): String = """
+        |set -eu
+        |${sudo}sh -s <<'REMOTE_DESKTOP'
+        |set -eu
+        |install -d -m 755 /opt/proactive-agent/cloud-computer/core /opt/proactive-agent/cloud-computer/desktop-home/workspace /opt/proactive-agent/cloud-computer/desktop-home/Downloads /opt/proactive-agent/browser-runtime /run/proactive-desktop
+        |(id -u proactive-desktop >/dev/null 2>&1 || useradd -r -M -d /opt/proactive-agent/cloud-computer/desktop-home -s /bin/bash proactive-desktop)
+        |for f in computer-openbox.xml computer_api.py computer_browser.py computer_desktop.py computer_files.py computer_models.py computer_requirements.txt computer_runtime.py computer_security.py computer_shell.py sandbox.py; do
+        |  if [ -f "/opt/proactive-agent/server/${'$'}f" ]; then cp "/opt/proactive-agent/server/${'$'}f" "/opt/proactive-agent/cloud-computer/${'$'}f"; fi
+        |done
+        |for cf in __init__.py search_engine.py tool_schemas.py; do
+        |  if [ -f "/opt/proactive-agent/server/core/${'$'}cf" ]; then cp "/opt/proactive-agent/server/core/${'$'}cf" "/opt/proactive-agent/cloud-computer/core/${'$'}cf"; fi
+        |done
+        |if [ -d /opt/proactive-agent/server/cloud_os ]; then
+        |  rm -rf /opt/proactive-agent/cloud-computer/cloud_os
+        |  cp -r /opt/proactive-agent/server/cloud_os /opt/proactive-agent/cloud-computer/cloud_os
+        |fi
+        |chown -R proactive-desktop:proactive-desktop /opt/proactive-agent/cloud-computer/desktop-home /run/proactive-desktop
+        |chmod 0750 /opt/proactive-agent/cloud-computer/desktop-home /run/proactive-desktop
+        |chmod -R a+rX /opt/proactive-agent/cloud-computer
+        |if [ ! -x /opt/proactive-agent/desktop-venv/bin/python ]; then python3 -m venv /opt/proactive-agent/desktop-venv; fi
+        |/opt/proactive-agent/desktop-venv/bin/pip install --disable-pip-version-check --retries 2 --resume-retries 3 --timeout 20 -q -r /opt/proactive-agent/cloud-computer/computer_requirements.txt || /opt/proactive-agent/desktop-venv/bin/pip install --disable-pip-version-check --retries 5 --resume-retries 5 --timeout 30 -q -i https://pypi.tuna.tsinghua.edu.cn/simple -r /opt/proactive-agent/cloud-computer/computer_requirements.txt
+        |export PLAYWRIGHT_BROWSERS_PATH=/opt/proactive-agent/browser-runtime
+        |(timeout 180 /opt/proactive-agent/desktop-venv/bin/python -m playwright install chromium --with-deps || timeout 180 /opt/proactive-agent/desktop-venv/bin/python -m playwright install chromium || true)
+        |chmod -R a+rX /opt/proactive-agent/desktop-venv /opt/proactive-agent/browser-runtime
+        |if [ ! -s /opt/proactive-agent/cloud-computer/computer-token ]; then
+        |  openssl rand -hex 24 > /opt/proactive-agent/cloud-computer/computer-token
+        |fi
+        |chown proactive-desktop:proactive-desktop /opt/proactive-agent/cloud-computer/computer-token
+        |chmod 600 /opt/proactive-agent/cloud-computer/computer-token
+        |cat > /etc/systemd/system/proactive-desktop.service <<'UNIT'
+        |[Unit]
+        |Description=Proactive Agent Isolated Cloud Desktop Service
+        |After=network.target
+        |
+        |[Service]
+        |Type=simple
+        |User=proactive-desktop
+        |Group=proactive-desktop
+        |PrivateTmp=yes
+        |RuntimeDirectory=proactive-desktop
+        |RuntimeDirectoryMode=0750
+        |WorkingDirectory=/opt/proactive-agent/cloud-computer
+        |Environment=HOME=/opt/proactive-agent/cloud-computer/desktop-home
+        |Environment=USER=proactive-desktop
+        |Environment=XDG_RUNTIME_DIR=/run/proactive-desktop
+        |Environment=LANG=C.UTF-8
+        |Environment=LC_ALL=C.UTF-8
+        |Environment=PYTHONPATH=/opt/proactive-agent/cloud-computer
+        |Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/proactive-agent/browser-runtime
+        |Environment=COMPUTER_XAUTH_EXECUTABLE=/usr/bin/xauth
+        |Environment=COMPUTER_HOST=127.0.0.1
+        |Environment=COMPUTER_PORT=18193
+        |Environment=COMPUTER_TOKEN_FILE=/opt/proactive-agent/cloud-computer/computer-token
+        |MemoryMax=2560M
+        |CPUQuota=200%
+        |ExecStart=/opt/proactive-agent/desktop-venv/bin/python /opt/proactive-agent/cloud-computer/computer_runtime.py
+        |Restart=always
+        |RestartSec=3
+        |
+        |[Install]
+        |WantedBy=multi-user.target
+        |UNIT
+        |systemctl daemon-reload
+        |systemctl enable --now proactive-desktop.service
+        |systemctl restart proactive-desktop.service
+        |REMOTE_DESKTOP
+        |COMP_TOK=${'$'}(${sudo}cat /opt/proactive-agent/cloud-computer/computer-token)
+        |for i in ${'$'}(seq 1 30); do
+        |  curl -sf -H "Authorization: Bearer ${'$'}COMP_TOK" http://127.0.0.1:18193/status >/dev/null 2>&1 && break
+        |  sleep 1
+        |done
+        |curl -sf -H "Authorization: Bearer ${'$'}COMP_TOK" http://127.0.0.1:18193/status >/dev/null
+        |echo "CLOUD_DESKTOP_OK"
+    """.trimMargin("|")
+
+    internal fun buildConfigSyncScript(sudo: String, apiCfgB64: String, cloudDesktopReady: Boolean): String = """
+        |set -eu
+        |DEV_TOK=${'$'}(${sudo}cat /opt/proactive-agent/data/device-token)
+        |COMP_TOK=${'$'}(${sudo}sh -c 'cat /opt/proactive-agent/cloud-computer/computer-token 2>/dev/null || true')
+        |export DEV_TOK COMP_TOK
+        |/opt/proactive-agent/venv/bin/python - <<'PY'
+        |import base64, json, os, urllib.request
+        |patch = json.loads(base64.b64decode('$apiCfgB64').decode('utf-8'))
+        |model = patch.get('default_model') or 'deepseek-chat'
+        |patch['small_brain'] = {'base_url': patch['api_base_url'], 'api_key': patch['api_key'], 'model': model}
+        |patch['big_brain'] = {'base_url': patch['api_base_url'], 'api_key': patch['api_key'], 'model': model}
+        |comp_tok = os.environ.get('COMP_TOK', '').strip()
+        |dev_tok = os.environ.get('DEV_TOK', '').strip()
+        |if '$cloudDesktopReady'.lower() == 'true' and comp_tok:
+        |    patch['cloud_computer_mode'] = 'http'
+        |    patch['cloud_computer_url'] = 'http://127.0.0.1:18193'
+        |    patch['cloud_computer_token'] = comp_tok
+        |    patch['cloud_computer_status'] = 'ready'
+        |req = urllib.request.Request(
+        |    'http://127.0.0.1:18190/api/config',
+        |    data=json.dumps(patch).encode('utf-8'),
+        |    headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + dev_tok},
+        |    method='POST',
+        |)
+        |opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        |with opener.open(req, timeout=20) as resp:
+        |    assert resp.status == 200
+        |print('__TOKEN_BEGIN__' + dev_tok + '__TOKEN_END__')
+        |PY
+    """.trimMargin("|")
 
     private fun checkPublicHealth(serverUrl: String): Boolean {
         return try {
