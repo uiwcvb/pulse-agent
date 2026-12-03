@@ -672,18 +672,8 @@ class Brain(
         has_model = bool(self.store.config.effective_model(big=False) or self.store.config.effective_model(big=True))
         return 'curiosity_idle' if (has_key and has_model) else 'awaiting_config'
 
-    def _reuse_unanswered_user_message_if_match(
-        self,
-        text: str,
-        bot_id: str,
-        src: str,
-        client_msg_id: str | None = None,
-    ) -> tuple[dict | None, list[str]]:
-        """
-        If the user re-sends the exact same message (or same `client_msg_id`) when the last user message
-        in `(bot_id, src)` never received a normal assistant reply (e.g. had no reply, errored, or was stopped early),
-        reuse that existing user message in-place and strip any trailing error/stopped bubbles!
-        """
+    def _reuse_unanswered_user_message_if_match(self, text: str, bot_id: str, src: str, client_msg_id: str | None = None) -> tuple[dict | None, list[str]]:
+        """Reuse an unanswered/failed trailing user message (same text or client_msg_id) and strip trailing error/stopped bubbles."""
         clean_t = (text or '').strip()
         if not clean_t:
             return None, []
@@ -695,30 +685,24 @@ class Brain(
         ]
         if not room_indices:
             return None, []
+        def _has_normal_reply(u_idx: int) -> bool:
+            return any(
+                m.get('role') == 'assistant' and m.get('kind') not in ('error', 'stopped') and not m.get('stopped_early')
+                and str(m.get('text') or '').strip() not in ('', '（已停止执行）') and '已立即中断当前操作' not in str(m.get('text') or '')
+                for m in (msgs[i] for i in room_indices if i > u_idx)
+            )
         target_u_idx = -1
         if client_msg_id:
             for i in reversed(room_indices):
                 if msgs[i].get('role') == 'user' and msgs[i].get('client_msg_id') == client_msg_id:
+                    if _has_normal_reply(i):
+                        return {'_already_replied': True, 'user_message': msgs[i]}, []
                     target_u_idx = i
                     break
         if target_u_idx < 0:
-            last_u_idx = -1
-            for i in reversed(room_indices):
-                if msgs[i].get('role') == 'user' and msgs[i].get('kind') != 'bot_message':
-                    last_u_idx = i
-                    break
-            if last_u_idx >= 0 and str(msgs[last_u_idx].get('text') or '').strip() == clean_t:
-                after_in_room = [msgs[i] for i in room_indices if i > last_u_idx]
-                has_normal_reply = any(
-                    m.get('role') == 'assistant'
-                    and m.get('kind') not in ('error', 'stopped')
-                    and not m.get('stopped_early')
-                    and str(m.get('text') or '').strip() not in ('', '（已停止执行）')
-                    and '已立即中断当前操作' not in str(m.get('text') or '')
-                    for m in after_in_room
-                )
-                if not has_normal_reply:
-                    target_u_idx = last_u_idx
+            last_u_idx = next((i for i in reversed(room_indices) if msgs[i].get('role') == 'user' and msgs[i].get('kind') != 'bot_message'), -1)
+            if last_u_idx >= 0 and str(msgs[last_u_idx].get('text') or '').strip() == clean_t and not _has_normal_reply(last_u_idx):
+                target_u_idx = last_u_idx
         if target_u_idx < 0:
             return None, []
         u_msg = msgs[target_u_idx]
@@ -812,6 +796,10 @@ class Brain(
         self.store.state['last_active_source'] = src
         self.proactive_gate.reset_on_user_turn(bot_id=bot_id)
         reused_msg, removed_ids = self._reuse_unanswered_user_message_if_match(text, bot_id, src, client_msg_id=client_msg_id)
+        if isinstance(reused_msg, dict) and reused_msg.get('_already_replied'):
+            u_prev = reused_msg['user_message']
+            tail = [x for x in self.store.state['messages'] if normalize_node_source(x.get('source')) == src][-10:]
+            return {'ok': True, 'queued': False, 'deduplicated': True, 'already_replied': True, 'reused': True, 'reused_existing_user_message': True, 'removed_message_ids': [], 'turn_id': str(u_prev.get('turn_id') or ''), 'user_message': u_prev, 'recent_tail': tail, 'messages_epoch': int(self.store.state.get('messages_epoch') or 1), 'seq': self.stream_seq}
         if reused_msg is not None:
             m = reused_msg
             if client_msg_id:
@@ -892,8 +880,10 @@ class Brain(
             except asyncio.CancelledError:
                 pass
             except Exception as e:
-                err_txt = str(e).strip()[:260]
-                if err_txt and 'user_stop' not in err_txt.lower():
+                raw_err = str(e).strip()
+                err_txt = (raw_err or f'上游接口连接超时或网络异常 ({type(e).__name__})，请检查网络或代理设置')[:260]
+                if 'user_stop' not in err_txt.lower():
+                    self.store.state['last_error'] = err_txt
                     await self.emit(f'⚠️ [来自 {bot["name"]} ({bot_id}) 的报错]: {err_txt}', 'error', track=False, bot_id=bot_id, source=src)
             finally:
                 cur_ex = self.executions_by_node_bot.get(nb_enq)
@@ -960,6 +950,9 @@ class Brain(
                         break
                     await asyncio.sleep(0.01)
             reused_msg, _ = self._reuse_unanswered_user_message_if_match(text, bot_id, src, client_msg_id=client_msg_id)
+            if isinstance(reused_msg, dict) and reused_msg.get('_already_replied'):
+                same_src = [x for x in self.store.state['messages'] if normalize_node_source(x.get('source')) == src]
+                return same_src[-1] if same_src else {'text': ''}
             if reused_msg is not None:
                 pre_recorded_user_msg = reused_msg
         bot = get_assistant(self.store, bot_id)

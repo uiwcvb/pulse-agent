@@ -559,7 +559,7 @@ class MemoryEngine:
         if missing_imp:
             idle_min = max(1, round(self.get_sleep_consolidate_idle_seconds() / 60))
             parts.append(
-                f'【个人印象待补全维度（记忆运转规则：1. 日常闲聊中用户透露的新信息，系统会在停歇 {idle_min} 分钟后由后台记忆引擎增量归档进 entity_facts、personal_impression.md 与 user_traits.md 并增量建向量，无需每句话都调工具；2. 若你本轮未实际调用 edit_file/write_file/memory_pin 工具，严禁在回复中谎称“已经写进档案文件了/已经填好表了”，只说明已暂记上下文；3. 若用户要求现在写入或你决定当场落盘，必须真实调用一次 edit_file("memory_vault/profile/personal_impression.md", ...) 或 memory_pin 后再说已写入档案）】\n- '
+                f'【个人印象待补全维度（记忆运转规则：1. 日常闲聊中用户透露的新信息，系统会在停歇 {idle_min} 分钟后由后台记忆引擎增量归档进 entity_facts、personal_impression.md 与 user_traits.md 并增量建向量，无需每句话都调工具；2. 若你本轮未实际调用 edit_file/write_file/memory(op="pin") 工具，严禁在回复中谎称“已经写进档案文件了/已经填好表了”，只说明已暂记上下文；3. 若用户要求现在写入或你决定当场落盘，必须真实调用一次 edit_file("memory_vault/profile/personal_impression.md", ...) 或 memory(op="pin", ...) 后再说已写入档案）】\n- '
                 + '\n- '.join(missing_imp[:6])
             )
         parts.append(f'【用户核心画像日志】\n{traits}')

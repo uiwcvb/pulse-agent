@@ -188,15 +188,17 @@ async def handle_system_config_tool(brain: Any, args: dict[str, Any]) -> dict[st
         if non_user_ctx:
             return {'ok': False, 'error': '权限锁定：仅允许用户在直接对话中查看包含配对凭证的电脑连接指令'}
         base_url, tok = _read_server_url_and_token(brain)
+        public_url_missing = '<YOUR_SERVER_DOMAIN>' in base_url
         pair_code = f'DSCLAW1:{base_url}|{tok}'
         skill_url = f'{base_url}/bootstrap/pc-skill.md'
         ai_agent_prompt = (
             f'请读取 {skill_url}（或仓库内的 .agents/skills/pulse-pc-bootstrap/SKILL.md），'
             f'严格按其中的步骤把这台电脑接入我的 Pulse Agent，配对码：{pair_code}'
         )
-        return {
+        res_pc = {
             'ok': True,
             'server_url': base_url,
+            'public_url_missing': public_url_missing,
             'pair_code': pair_code,
             'skill_url': skill_url,
             'ai_agent_prompt': ai_agent_prompt,
@@ -211,6 +213,9 @@ async def handle_system_config_tool(brain: Any, args: dict[str, Any]) -> dict[st
                 '3. 连接成功后即可在手机端直接指挥本机终端与桌面 GUI。',
             ],
         }
+        if public_url_missing:
+            res_pc['warning'] = '尚未配置 DS_CLAW_PUBLIC_URL，请将配对码中的 https://<YOUR_SERVER_DOMAIN>/proactive-agent 替换为你的真实服务端地址（公网域名或局域网 IP:18190）后再发给电脑端。'
+        return res_pc
 
     if action == 'phone_wireless_guide':
         return {
@@ -218,8 +223,8 @@ async def handle_system_config_tool(brain: Any, args: dict[str, Any]) -> dict[st
             'phone_online': bool(brain.is_phone_online()),
             'supported_modes': ['root (uid=0)', 'shizuku (uid=2000)', 'wireless_adb (uid=2000)'],
             'steps': [
-                '1. 推荐方式（Shizuku 无线启动，关掉 Wi-Fi 切 5G 流量不断连）：先打开系统【无线调试】，在 Shizuku App 点击「通过无线调试启动」，再到本 App【设置 → 手机工作区 → Shizuku 无线授权】点「一键授权 Shizuku」即可自动连接 uid=2000 后台虚拟屏。',
-                '2. 备用方式（免装额外 App · 内置无线 ADB）：在本 App【设置 → 手机工作区】点击「开始无线配对通知」，去系统【使用配对码配对设备】直接下拉通知栏填 6 位码配对。',
+                '1. 推荐方式（Shizuku 无线启动，关掉 Wi-Fi 切 5G 流量不断连）：先打开系统【无线调试】，在 Shizuku App 点击「通过无线调试启动」，再到本 App【设置 → 手机虚拟屏】点「连接 Root / Shizuku / ADB」授权 Shizuku 即可自动连接 uid=2000 后台虚拟屏。',
+                '2. 备用方式（免装额外 App · 内置无线 ADB）：在本 App【设置 → 手机虚拟屏】点击「开始无线配对通知」，去系统【使用配对码配对设备】直接下拉通知栏填 6 位码配对。',
                 '3. 若设备已 Root 则全自动直连 uid=0；未授权前系统绝不会回退操控主屏 Display 0。',
             ],
         }

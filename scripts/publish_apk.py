@@ -21,11 +21,11 @@ ver_name = re.search(r"versionName\s+'([^']+)'", gradle_txt).group(1)
 ver_code = int(re.search(r"versionCode\s+(\d+)", gradle_txt).group(1))
 notes = (
     f"v{ver_name} (Build {ver_code}): "
-    "1) 根治发消息假思考几十秒实际未发出（/api/chat 拆出短超时 12s + 驱逐坏连接携同一 client_msg_id 幂等重试 1 次 + 严格区分发送中与思考中状态）；"
-    "2) 根治偶发不召回（放宽向量冷启动与混合召回外层等待至 4.5s、内部子查询 3.0s，绝不用降级毒兜底并补日志）；"
-    "3) 修复 BUG-2026-11-29-05（+ 附件面板改为真悬浮 Popup，零挤压右侧零黑屏）与 BUG-2026-11-29-03（云电脑滚轮优先走 CDP 原生滚轮防 xdotool 超时）；"
-    "4) 操控手机全程防熄屏（独立 1x1 透明穿透 FLAG_KEEP_SCREEN_ON 保亮悬浮层，有无 Root 均有效）；"
-    "5) 新增无 Root 插电夜间值守（OLED 全黑假熄屏 + 拔电/高温自动退出 + 通知栏 RemoteInput 静默直回 + 白名单安全护栏）。"
+    "1) 【P0 根治】移除 Release APK 内置固定服务器公钥，接入 GET /api/transport 自动同步与 400/WS-4400 公钥自愈刷新，新用户自建服务端 100% 一次配对成功；"
+    "2) 补全无 Root 核心权限入口：设置→手机虚拟屏/主动任务与夜间值守弹窗新增「无障碍服务」与「通知使用权」状态徽章及一键直达按钮；"
+    "3) 修复 Skill 全链路（save 自动 reindex 刷新提示、delete 走防删保护禁删内置技能、open 兼容 .md/路径/Linux 大小写、统一 cloud(op=shell) 等文档契约）；"
+    "4) 修复例程 add_routine 持久化 title 与按 title 改删、离线 phone RPC 0ms fast-fail、/api/chat 幂等重试不删已成回复；"
+    "5) 首页 + 附件面板同步升级真悬浮 Popup（不顶头像、返回键关闭不退 App），修正云电脑离线状态显示、记忆设置 3 列对齐与拍照/虚拟屏图标。"
 )
 release_meta = {
     'version': ver_name,

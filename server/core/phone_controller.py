@@ -86,6 +86,14 @@ class PhoneControllerMixin:
                 fut.set_result({'ok': False, 'error': '手机端返回空响应'})
 
     async def _raw_phone_rpc(self, op: str, args: dict, timeout: float = 32.0) -> dict:
+        checker = getattr(self, 'phone_online_checker', None)
+        if callable(checker) and not checker():
+            return {
+                'ok': False,
+                'offline': True,
+                'op': op,
+                'error': '手机端当前未在线，请确认手机 App 已配对并保持连接（0ms 快速失败，未阻塞等待）',
+            }
         bot_id = self.bot_context.get()
         cur_src = normalize_node_source(
             args.get('source') if args.get('source') in ('phone', 'phone2', '安卓一', '安卓二') else (self.source_context.get() or 'phone')

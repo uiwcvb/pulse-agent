@@ -41,7 +41,7 @@ internal data class VpsDeployParams(
     val apiKey: String,
     val defaultModel: String,
     val installCloudDesktop: Boolean = true,
-    val repoUrl: String = "https://github.com/uiwcvb/proactive-personal-agent.git"
+    val repoUrl: String = "https://github.com/uiwcvb/pulse-agent.git"
 )
 
 internal data class VpsDeployProgress(
@@ -141,7 +141,14 @@ internal object VpsBootstrapEngine {
                 if (resp.isSuccessful) {
                     val data = runCatching { JSONObject(txt).optJSONArray("data") }.getOrNull()
                     if (resolvedModel.isBlank() && data != null && data.length() > 0) {
-                        resolvedModel = data.optJSONObject(0)?.optString("id", "").orEmpty()
+                        val allIds = (0 until data.length()).mapNotNull {
+                            data.optJSONObject(it)?.optString("id", "")?.trim()?.takeIf { id -> id.isNotEmpty() }
+                        }
+                        val nonChatTokens = listOf("embed", "ocr", "tts", "whisper", "moderation", "rerank", "audio", "speech", "image", "dall-e")
+                        resolvedModel = allIds.firstOrNull { id ->
+                            val low = id.lowercase()
+                            nonChatTokens.none { tok -> low.contains(tok) }
+                        } ?: allIds.firstOrNull().orEmpty()
                     }
                     if (resolvedModel.isBlank()) resolvedModel = "deepseek-chat"
                     return@withContext Triple(true, resolvedModel, "接口验证通过，已就绪 ($resolvedModel)")

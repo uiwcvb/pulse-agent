@@ -83,12 +83,48 @@ final class SecureTransport {
         return session(inner, false);
     }
 
-    private String loadAssetPublicKey() throws Exception {
+    private String loadAssetPublicKey() {
         String existing = cachedAssetPubKey;
-        if (existing != null && !existing.isEmpty()) return existing;
+        if (existing != null) return existing;
         try (var in = context.getAssets().open("transport.json")) {
-            String pk = new JSONObject(new String(Io.read(in, 20000), StandardCharsets.UTF_8)).getString("public_key");
+            String pk = new JSONObject(new String(Io.read(in, 20000), StandardCharsets.UTF_8)).optString("public_key", "").trim();
             cachedAssetPubKey = pk;
+            return pk;
+        } catch (Exception ignored) {
+            cachedAssetPubKey = "";
+            return "";
+        }
+    }
+
+    static String fetchAndSaveServerPublicKey(Context context, String rawBaseUrl) throws Exception {
+        String base = (rawBaseUrl != null ? rawBaseUrl : "").trim().replaceAll("/+$", "");
+        HttpUrl url = HttpUrl.parse(base);
+        if (url == null || (!url.scheme().equals("http") && !url.scheme().equals("https"))) {
+            throw new Exception("Server URL 无效");
+        }
+        OkHttpClient quick = HTTP.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .build();
+        Request req = new Request.Builder().url(base + "/api/transport").get().build();
+        try (Response resp = quick.newCall(req).execute()) {
+            if (!resp.isSuccessful() || resp.body() == null) {
+                throw new Exception("无法获取服务器传输公钥 (HTTP " + resp.code() + ")，请确认服务器地址正确");
+            }
+            JSONObject obj = new JSONObject(resp.body().string());
+            String pk = obj.optString("public_key", "").trim();
+            if (pk.isEmpty()) {
+                throw new Exception("服务器 /api/transport 未返回有效公钥");
+            }
+            // Validate RSA public key format before persisting
+            KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(Base64.decode(pk, Base64.DEFAULT)));
+            SecurePrefs.update(context.getApplicationContext(), s -> {
+                s.put("publicKey", pk);
+                String fp = obj.optString("fingerprint", "").trim();
+                if (!fp.isEmpty()) s.put("publicKeyFingerprint", fp);
+            });
+            invalidateCache();
             return pk;
         }
     }
@@ -99,6 +135,16 @@ final class SecureTransport {
         String token;
         byte[] aesKey;
         String wrappedKey;
+        // Pre-resolve server public key outside SESSION_LOCK to avoid monitor contention during network I/O
+        SecurePrefs.FastConfig preCfg = SecurePrefs.readFastConfig(context);
+        String preBase = (preCfg.serverUrl != null ? preCfg.serverUrl : DEFAULT_SERVER).replaceAll("/+$", "");
+        String prePub = preCfg.publicKey != null ? preCfg.publicKey.trim() : "";
+        if (prePub.isEmpty()) {
+            prePub = loadAssetPublicKey();
+        }
+        if (prePub.isEmpty() && !preBase.isEmpty()) {
+            prePub = fetchAndSaveServerPublicKey(context, preBase);
+        }
         synchronized (SESSION_LOCK) {
             if (forceNewKey || cachedBase == null || cachedToken == null || cachedPubKeyB64 == null || (now - cachedSettingsAtMs) > 15_000L) {
                 SecurePrefs.FastConfig cfg = SecurePrefs.readFastConfig(context);
@@ -110,8 +156,9 @@ final class SecureTransport {
                 String nextToken = cfg.deviceToken != null ? cfg.deviceToken.trim() : "";
                 if (nextToken.isEmpty()) nextToken = defaultToken();
                 String nextPub = cfg.publicKey != null ? cfg.publicKey.trim() : "";
+                if (nextPub.isEmpty()) nextPub = prePub;
                 if (nextPub.isEmpty()) {
-                    nextPub = loadAssetPublicKey();
+                    throw new Exception("尚未同步服务器传输公钥，请点击「保存并连接服务器」重试");
                 }
                 if (!nextBase.equals(cachedBase) || !nextPub.equals(cachedPubKeyB64)) {
                     forceNewKey = true;
@@ -322,12 +369,15 @@ final class SecureTransport {
                 .build();
             try (Response response = client.newCall(req).execute()) {
                 if (response.code() == 400) {
+                    try {
+                        fetchAndSaveServerPublicKey(context, s.base);
+                    } catch (Exception ignored) {}
                     invalidateCache();
                     s = session(inner, true);
                     Request retryReq = new Request.Builder().url(s.base + "/api/secure").post(RequestBody.create(s.packet.toString(), JSON)).build();
                     try (Response retryResp = client.newCall(retryReq).execute()) {
                         if (retryResp.body() == null) throw new Exception("服务器没有响应内容");
-                        if (!retryResp.isSuccessful()) throw new Exception("连接失败 HTTP " + retryResp.code() + "，检查服务器地址与设备时间");
+                        if (!retryResp.isSuccessful()) throw new Exception("连接失败 HTTP " + retryResp.code() + "（传输密钥不匹配或设备时间漂移）");
                         JSONObject result = decrypt(s.key, new JSONObject(retryResp.body().string()));
                         JSONObject bodyObj = safeBody(result);
                         if (result.getInt("status") >= 400) {

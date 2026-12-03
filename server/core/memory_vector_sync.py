@@ -454,7 +454,19 @@ def compute_memory_attention(memory_engine: Any, *, force: bool = False) -> dict
                 _ASYNC_EMBED_SEM.release()
         threading.Thread(target=_heal, name='vec-auto-heal', daemon=True).start()
 
-    needs_attention = (not installed) or (unvectorized > 0 and not can_auto_heal)
+    # Fresh zero-state vault (0 facts, 0 episodes, 0 ltm, only untouched seed/system templates) should not flash a yellow `!` badge
+    has_user_memories = bool(fact_ids or ep_ids or ltm_ids)
+    non_template_vault = False
+    if not has_user_memories and vault_notes:
+        from vault_manager import TEMPLATES
+        auto_empty_paths = {'profile/memory_ledger.md', 'profile/pinned_memories.md'}
+        non_template_vault = any(
+            rel not in auto_empty_paths and (rel not in TEMPLATES or (txt.strip() != str(TEMPLATES.get(rel) or '').strip()))
+            for rel, txt in vault_notes
+        )
+    is_fresh_empty_vault = (not has_user_memories) and (not non_template_vault) and (vectorized == 0)
+
+    needs_attention = False if is_fresh_empty_vault else ((not installed) or (unvectorized > 0 and not can_auto_heal))
     reason = ''
     if not installed:
         reason = f'向量模型 {tier} 尚未下载，点击下载并同步全部记忆向量'

@@ -55,7 +55,6 @@ class Harness:
     def __init__(self, root: Path, store=None, vault=None, extension_registry: ExtensionRegistry | None = None):
         self.root = root.resolve()
         root.mkdir(parents=True, exist_ok=True)
-        (self.root / 'skills').mkdir(parents=True, exist_ok=True)
         (self.root / 'plugins').mkdir(parents=True, exist_ok=True)
         sys_md = self.root / 'SYSTEM.md'
         if not sys_md.exists() or sys_md.read_text('utf-8', errors='replace') != DEFAULT_SYSTEM_MD:

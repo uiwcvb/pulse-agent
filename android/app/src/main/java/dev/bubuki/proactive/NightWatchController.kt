@@ -156,6 +156,43 @@ object NightWatchController {
             isChecked = isAutoReplyEnabled(ctx)
         }
         container.addView(statusTv)
+        if (!overlayOk || !notifOk) {
+            val permRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 0, 0, pad / 3)
+            }
+            if (!overlayOk) {
+                val btnOverlay = android.widget.Button(activity).apply {
+                    text = "去开悬浮窗权限"
+                    textSize = 12f
+                    setOnClickListener {
+                        runCatching {
+                            activity.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${ctx.packageName}"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                }
+                permRow.addView(btnOverlay)
+            }
+            if (!notifOk) {
+                val btnNotif = android.widget.Button(activity).apply {
+                    text = "去开通知监听"
+                    textSize = 12f
+                    setOnClickListener {
+                        runCatching {
+                            activity.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                }
+                permRow.addView(btnNotif)
+            }
+            container.addView(permRow)
+        }
         container.addView(editWhitelist)
         container.addView(cbCharging)
         container.addView(cbAutoReply)

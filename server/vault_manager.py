@@ -85,6 +85,7 @@ from core.skill_templates import (
 
 BUILTIN_SKILL_PATHS = (
     'skills/INDEX.md',
+    'skills/avatar_and_wardrobe.md',
     'skills/tools_reference.md',
     'skills/tool_admin.md',
     'skills/self_architecture.md',
@@ -202,6 +203,12 @@ class Vault:
             target_p = self.path(path)
             if not target_p.exists() or path in BUILTIN_SKILL_PATHS:
                 self.write(path, text)
+        seed_skills_dir = Path(__file__).resolve().parent / 'memory_vault_seed' / 'skills'
+        if seed_skills_dir.is_dir():
+            for seed_f in sorted(seed_skills_dir.glob('*.md')):
+                rel_seed = f'skills/{seed_f.name}'
+                if not self.path(rel_seed).exists():
+                    self.write(rel_seed, seed_f.read_text(encoding='utf-8', errors='replace'))
         self.prune_storage()
         self.reindex()
 

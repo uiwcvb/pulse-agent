@@ -727,11 +727,7 @@ class BrainPromptMixin:
                 recent[-1]['content'] = last_user_prefix + str(enriched or '')
 
         persona_block = self.persona(bot_id)
-        has_custom_persona = (
-            '<persona>' in persona_block
-            or '白珂' in str(bot.get('name') or '')
-            or '自称“余”' in persona_block
-        )
+        has_custom_persona = '<persona>' in persona_block or '自称“余”' in persona_block
         persona_block = strip_response_calibration_blocks(persona_block)
         calibration_tail = BAIKE_CALIBRATION_TAIL if has_custom_persona else UNIVERSAL_ASSISTANT_CALIBRATION_TAIL
 

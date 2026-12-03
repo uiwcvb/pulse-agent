@@ -123,7 +123,12 @@ class DshBrainAdapter:
         if self._has_monkeypatched_llm():
             return False
         if self.mode == 'dsh':
-            return True
+            if os.getenv('DSH_STRICT', '').strip().lower() in ('1', 'true', 'yes'):
+                return True
+            if await self.is_healthy():
+                return True
+            logger.warning('BRAIN_ENGINE=dsh but DSH sidecar (%s) is unreachable; falling back to legacy Python engine', self.base_url)
+            return False
         return await self.is_healthy()
 
     def _session_key(self, bot_id: str, source: str) -> str:

@@ -160,6 +160,7 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
                 except ValueError as e:
                     return {'ok': False, 'error': str(e)}
             weekdays = self.scheduler_engine.normalize_weekdays(str(args.get('weekdays') or ''))
+            title = str(args.get('title') or args.get('name') or args.get('label') or '').strip()[:120]
             item = {
                 'id': secrets.token_hex(8),
                 'goal': goal[:2000],
@@ -171,6 +172,8 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
                 'last_run': time.time(),
                 'created_at': time.time(),
             }
+            if title:
+                item['title'] = title
             if isinstance(args.get('merge_with_curiosity'), bool):
                 item['merge_with_curiosity'] = args['merge_with_curiosity']
             item['next_run'] = self._compute_next_routine_run(item)
@@ -191,6 +194,9 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
             if r is not None:
                 if ('goal' in args or 'text' in args) and str(args.get('goal') or args.get('text') or '').strip():
                     r['goal'] = str(args.get('goal') or args.get('text') or '').strip()[:2000]
+                new_title = str(args.get('title') or args.get('name') or '').strip()[:120]
+                if new_title and (args.get('task_id') or args.get('id') or not r.get('title')):
+                    r['title'] = new_title
                 if 'bot_id' in args and str(args['bot_id']).strip():
                     r['bot_id'] = str(args['bot_id']).strip()
                 if 'daily_time' in args or 'at_time' in args:
@@ -869,38 +875,42 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
                 title = heading or (body_lines[0].lstrip('#').strip() if body_lines else (fm_name or sf.stem))
                 desc = fm_desc or (body_lines[1] if len(body_lines) > 1 else '')
                 skills.append({'name': sf.stem, 'path': f'memory_vault/skills/{sf.name}', 'title': title[:80], 'summary': desc[:180]})
-            return {'ok': True, 'skills': skills, 'note': '按需调用 admin(op="skill", action="open", name="...") 或 read_file("memory_vault/skills/...") 打开指定 Skill，日常不占额外 Token'}
+            return {'ok': True, 'skills': skills, 'note': '按需调用 admin(op="skill", action="open", params={"name": "..."}) 或 read_file("memory_vault/skills/...") 打开指定 Skill，日常不占额外 Token'}
+        def _norm_skill_name(raw_v: str) -> str:
+            s = re.sub(r'^(?:memory_vault/)?(?:skills/)?', '', str(raw_v or '').strip().replace('\\', '/'), flags=re.IGNORECASE)
+            s = re.sub(r'\.md$', '', s, flags=re.IGNORECASE)
+            return re.sub(r'[^a-zA-Z0-9_\-\u4e00-\u9fa5]', '-', s).strip('-').lower()
+        def _find_skill_file(s_name: str):
+            exact = skills_dir / f'{s_name}.md'
+            return exact if exact.exists() else next((c for c in sorted(skills_dir.glob('*.md')) if c.stem.lower() == s_name), None)
+        def _invalidate_vault_prompt_cache():
+            if hasattr(self, '_cached_vault_context'): self._cached_vault_context = ''
+            if hasattr(self, 'store') and isinstance(getattr(self.store, 'state', None), dict): self.store.state['cached_vault_context'] = ''
         if action in ('open_skill', 'read_skill', 'load_skill'):
-            s_name = re.sub(r'[^a-zA-Z0-9_\-\u4e00-\u9fa5]', '-', str(args.get('name') or '')).strip('-').lower()
-            if not s_name:
-                return {'error': '请提供要打开的 skill name'}
-            sf = skills_dir / f'{s_name}.md'
-            if not sf.exists():
-                return {'error': f'未找到技能 "{s_name}"，可先用 action="list_skills" 查看可用技能列表'}
-            return {'ok': True, 'name': s_name, 'path': f'memory_vault/skills/{sf.name}', 'content': sf.read_text('utf-8', errors='replace')}
+            s_name = _norm_skill_name(args.get('name') or '')
+            if not s_name: return {'error': '请提供要打开的 skill name'}
+            sf = _find_skill_file(s_name)
+            if sf is None or not sf.exists():
+                return {'error': f'未找到技能 "{s_name}"，可先用 admin(op="skill", action="list") 查看可用技能列表'}
+            return {'ok': True, 'name': sf.stem, 'path': f'memory_vault/skills/{sf.name}', 'content': sf.read_text('utf-8', errors='replace')}
         if action in ('save_skill', 'create_skill', 'write_skill'):
-            s_name = re.sub(r'[^a-zA-Z0-9_\-\u4e00-\u9fa5]', '-', str(args.get('name') or '')).strip('-').lower()
-            desc = str(args.get('description') or '').strip()
-            body = str(args.get('content') or args.get('code') or '').strip()
-            if not s_name or not body:
-                return {'error': 'save_skill 需要提供 name 与 content（技能步骤/经验总结 Markdown）'}
-            if body.startswith('---') or body.startswith('#'):
-                md_text = body if body.endswith('\n') else body + '\n'
-            else:
-                safe_desc = (desc or s_name).replace('\n', ' ').strip()
-                md_text = f'---\nname: {s_name}\ndescription: {safe_desc}\n---\n\n# {s_name}\n\n{body}\n'
+            s_name = _norm_skill_name(args.get('name') or '')
+            desc, body = str(args.get('description') or '').strip(), str(args.get('content') or args.get('code') or '').strip()
+            if not s_name or not body: return {'error': 'save_skill 需要提供 name 与 content（技能步骤/经验总结 Markdown）'}
+            md_text = (body if body.endswith('\n') else body + '\n') if (body.startswith('---') or body.startswith('#')) else f"---\nname: {s_name}\ndescription: {(desc or s_name).replace(chr(10), ' ').strip()}\n---\n\n# {s_name}\n\n{body}\n"
             rel_p = f'skills/{s_name}.md'
-            self.vault.write(rel_p, md_text)
+            self.vault.write(rel_p, md_text); self.vault.reindex(); _invalidate_vault_prompt_cache()
             return {'ok': True, 'saved_skill': s_name, 'path': f'memory_vault/{rel_p}'}
         if action in ('delete_skill', 'remove_skill'):
-            s_name = re.sub(r'[^a-zA-Z0-9_\-\u4e00-\u9fa5]', '-', str(args.get('name') or '')).strip('-').lower()
-            if not s_name:
-                return {'ok': False, 'deleted': False, 'existed': False, 'error': '请提供要删除的 skill 名称 name'}
-            sf = skills_dir / f'{s_name}.md'
-            existed = sf.exists()
-            if existed:
-                sf.unlink()
-            return {'ok': existed, 'deleted': existed, 'existed': existed, 'deleted_skill': s_name, **({'error': f'未找到技能 "{s_name}"'} if not existed else {})}
+            s_name = _norm_skill_name(args.get('name') or '')
+            if not s_name: return {'ok': False, 'deleted': False, 'existed': False, 'error': '请提供要删除的 skill 名称 name'}
+            sf = _find_skill_file(s_name)
+            if sf is None or not sf.exists():
+                return {'ok': False, 'deleted': False, 'existed': False, 'deleted_skill': s_name, 'error': f'未找到技能 "{s_name}"'}
+            try: self.vault.delete(f'skills/{sf.name}', purge=True)
+            except ValueError as ve: return {'ok': False, 'deleted': False, 'existed': True, 'deleted_skill': sf.stem, 'error': str(ve)}
+            _invalidate_vault_prompt_cache()
+            return {'ok': True, 'deleted': True, 'existed': True, 'deleted_skill': sf.stem}
 
         if action == 'list':
             summary = self.harness.extension_registry.summary()

@@ -182,7 +182,7 @@ class SchedulerEngine:
 
     @staticmethod
     def match_task_by_id_or_prefix(items: list[dict], tid: str, *, allow_goal_substr: bool = False) -> dict | None:
-        """Match a routine/timer by exact id, unique >=8-char id prefix, or optional goal substring."""
+        """Match a routine/timer by exact id, unique >=8-char id prefix, exact title, or optional title/goal substring."""
         key = str(tid or '').strip()
         if not key:
             return items[0] if len(items) == 1 else None
@@ -193,10 +193,13 @@ class SchedulerEngine:
             prefix_hits = [item for item in items if str(item.get('id') or '').startswith(key)]
             if len(prefix_hits) == 1:
                 return prefix_hits[0]
+        low = key.lower()
+        title_exact = [item for item in items if str(item.get('title') or '').strip().lower() == low]
+        if len(title_exact) == 1:
+            return title_exact[0]
         if allow_goal_substr:
-            low = key.lower()
             for item in items:
-                if low in str(item.get('goal') or '').lower():
+                if low in str(item.get('title') or '').lower() or low in str(item.get('goal') or '').lower():
                     return item
         return None
 
@@ -528,6 +531,7 @@ class SchedulerEngine:
             bot_id = str(args.get('bot_id') or default_bot_id).strip()
             daily_time = str(args.get('daily_time') or args.get('at_time') or '').strip()
             weekdays = str(args.get('weekdays') or '').strip()
+            title = str(args.get('title') or args.get('name') or args.get('label') or '').strip()[:120]
             item = {
                 'id': secrets.token_hex(8),
                 'goal': goal[:2000],
@@ -539,6 +543,8 @@ class SchedulerEngine:
                 'last_run': time.time(),
                 'created_at': time.time(),
             }
+            if title:
+                item['title'] = title
             if isinstance(args.get('merge_with_curiosity'), bool):
                 item['merge_with_curiosity'] = args['merge_with_curiosity']
             item['next_run'] = self.compute_next_routine_run(item)

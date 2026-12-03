@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import secrets
 import time
@@ -50,7 +51,8 @@ async def fetch_channel_models_once(
 
     t0 = time.perf_counter()
     owns_client = client is None
-    hc = client or httpx.AsyncClient(timeout=timeout, trust_env=False)
+    trust_env = os.getenv('LLM_TRUST_ENV', '1').strip().lower() not in ('0', 'false', 'no')
+    hc = client or httpx.AsyncClient(timeout=timeout, trust_env=trust_env)
     try:
         r = await hc.get(url + '/models', headers={'Authorization': 'Bearer ' + key}, timeout=timeout)
         latency_ms = int((time.perf_counter() - t0) * 1000)
@@ -155,7 +157,8 @@ async def fetch_aggregated_models(
     if fb_url and fb_key:
         _add_target('fallback', '备用接口', fb_url, fb_key, False, 900)
 
-    async with httpx.AsyncClient(timeout=12.0, trust_env=False) as client:
+    trust_env = os.getenv('LLM_TRUST_ENV', '1').strip().lower() not in ('0', 'false', 'no')
+    async with httpx.AsyncClient(timeout=12.0, trust_env=trust_env) as client:
         results = await asyncio.gather(
             *[fetch_channel_models_once(t['base_url'], t['api_key'], timeout=12.0, client=client) for t in targets],
             return_exceptions=False,
@@ -236,26 +239,29 @@ async def fetch_aggregated_models(
     if raise_on_auth_error and first_auth_err and not aggregated:
         raise ValueError(first_auth_err)
 
-    for builtin_m in (fb_model, *BUILTIN_FALLBACK_MODELS):
-        if builtin_m and builtin_m not in aggregated:
-            aggregated.append(builtin_m)
-        if builtin_m and builtin_m not in seen_entry_values:
-            seen_entry_values.add(builtin_m)
-            model_entries.append({
-                'value': builtin_m,
-                'model': builtin_m,
-                'channel_id': 'fallback' if builtin_m == fb_model and fb_model else 'builtin',
-                'channel_name': '备用接口' if builtin_m == fb_model and fb_model else '内置预设',
-                'is_channel': False,
-            })
+    if fb_model and fb_model not in aggregated:
+        aggregated.append(fb_model)
+    if fb_model and fb_model not in seen_entry_values:
+        seen_entry_values.add(fb_model)
+        model_entries.append({
+            'value': fb_model,
+            'model': fb_model,
+            'channel_id': 'fallback',
+            'channel_name': '备用接口',
+            'is_channel': False,
+        })
 
-    return {
+    out_payload = {
         'models': aggregated,
         'model_entries': model_entries,
         'base_url': (legacy_url or store.config.effective_base_url()).rstrip('/'),
         'channel_models': channel_models_diag,
         'channels': store.config.public().get('channels', []),
     }
+    if not aggregated and not (legacy_key or any(str(ch.api_key or '').strip() for ch in (getattr(store.config, 'channels', None) or []))):
+        out_payload['ok'] = False
+        out_payload['error'] = '请先填写 API Key 后再拉取可用模型列表'
+    return out_payload
 
 
 def upsert_channel_in_store(store: Any, data: dict[str, Any], source_tag: str = 'api_channel') -> tuple[dict[str, Any], dict[str, Any]]:

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.bubuki.proactive.markdown.MarkdownText
 import kotlinx.coroutines.launch
 
 @Composable
@@ -71,7 +72,7 @@ internal fun LocalBootstrapWizardOverlay(
                     appendLine("接口已经验通啦，当前直连模型 `${initialModel.ifBlank { "deepseek-chat" }}`！")
                     appendLine()
                     appendLine("接下来我带你把整套系统搭好，全程只需 3 步：")
-                    appendLine("1. **搭起云端大脑 + 24/7 云桌面**：点下方「填 VPS SSH 一键搭建」，把一台空白 Ubuntu/Debian VPS 的 SSH 填进加密卡片（**凭据只在本机直连 SSH，绝不发给大模型**），余会自动把中枢和云端桌面一次装齐；")
+                    appendLine("1. **搭起云端大脑 + 24/7 云桌面**：点下方「填 VPS SSH 一键搭建」，把一台空白 Ubuntu/Debian VPS 的 SSH 填进加密卡片（**凭据只在本机直连 SSH，绝不发给大模型**），系统会自动把中枢和云端桌面一次装齐；")
                     appendLine("2. **手机免 Root 控屏**：打开系统无线调试启动 Shizuku 后点一键授权（切 5G 流量不断线）；")
                     appendLine("3. **用启动 Skill 自动配好电脑**：云端就绪后会生成一段指令，发给你电脑上的 AI，电脑会自动配对上线。")
                     appendLine()
@@ -147,13 +148,14 @@ internal fun LocalBootstrapWizardOverlay(
                         }
                         onDismiss()
                     }, background = true)
-                        Column(Modifier.padding(start = 10.dp).weight(1f)) {
-                            Text("AI 装机向导（仅 API Key 直连）", color = c.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Column(Modifier.padding(start = 10.dp, end = 8.dp).weight(1f)) {
+                            Text("AI 装机向导（仅 API Key 直连）", color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             Text(
                                 if (deployedResult?.ok == true) "云端与云桌面已就绪 · 可复制电脑接入指令"
-                                else "尚未连接中枢 · 准备一键搭建云端或配对现有服务",
+                                else "尚未连接中枢 · 可一键部署或配对",
                                 color = if (deployedResult?.ok == true) c.green else c.muted,
-                                fontSize = 11.5.sp
+                                fontSize = 11.5.sp,
+                                maxLines = 1
                             )
                         }
                         Box(
@@ -209,24 +211,33 @@ internal fun LocalBootstrapWizardOverlay(
                                 )
                                 .padding(horizontal = 13.dp, vertical = 10.dp)
                         ) {
-                            Text(
-                                msg.content,
-                                color = if (isUser) c.userInk else c.ink,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp
-                            )
+                            if (isUser) {
+                                Text(
+                                    msg.content,
+                                    color = c.userInk,
+                                    fontSize = 14.sp,
+                                    lineHeight = 20.sp
+                                )
+                            } else {
+                                MarkdownText(
+                                    remember(msg.content) { nativeWikiMarkdown(msg.content) },
+                                    TextStyle(color = c.ink, fontSize = 14.sp, lineHeight = 20.sp),
+                                    streaming = false,
+                                    onOpenUri = model::openLink
+                                )
+                            }
                         }
                         if (!isUser && msg.actions.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
+                                Modifier.horizontalScroll(rememberScrollState()).padding(end = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 msg.actions.forEach { act ->
                                     val label = when (act) {
                                         "OPEN_SSH_DEPLOY" -> "填 VPS SSH 一键搭建"
-                                        "OPEN_SHIZUKU" -> "配置免 Root Shizuku"
-                                        "OPEN_PAIR_EXISTING" -> "已有中枢去配对"
+                                        "OPEN_SHIZUKU" -> "免 Root Shizuku"
+                                        "OPEN_PAIR_EXISTING" -> "配对已有中枢"
                                         "COPY_PC_SKILL" -> "复制电脑 Skill 指令"
                                         else -> act
                                     }

@@ -389,7 +389,7 @@ internal fun NativeSchedulesPanel(model: NativePulseModel, modifier: Modifier) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("快速设定闹钟或巡检", Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp), color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("直接在聊天里告诉主助理时间与目标，它会自动调用 schedule_task 创建准点闹钟或每日例行任务。", Modifier.padding(horizontal = 6.dp), color = c.muted, fontSize = 12.sp)
+                Text("直接在聊天里告诉主助理时间与目标，它会自动调用 schedule 创建准点闹钟或每日例行任务。", Modifier.padding(horizontal = 6.dp), color = c.muted, fontSize = 12.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "每天 07:30 晨间课表提醒",
@@ -436,6 +436,7 @@ internal fun NativeSchedulesPanel(model: NativePulseModel, modifier: Modifier) {
                 } else {
                     routines.forEach { r ->
                         val id = r.optString("id")
+                        val title = r.optString("title").trim()
                         val goal = r.optString("goal")
                         val enabled = r.optBoolean("enabled", true)
                         val dailyTime = r.optString("daily_time")
@@ -467,7 +468,10 @@ internal fun NativeSchedulesPanel(model: NativePulseModel, modifier: Modifier) {
                                 }
                                 Switch(checked = enabled, onCheckedChange = { model.toggleRoutineItem(id, it) })
                             }
-                            Text(goal, color = c.ink, fontSize = 13.5.sp, lineHeight = 19.sp)
+                            if (title.isNotBlank()) {
+                                Text(title, color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(goal, color = if (title.isNotBlank()) c.muted else c.ink, fontSize = 13.5.sp, lineHeight = 19.sp)
                         }
                     }
                 }
@@ -479,7 +483,7 @@ internal fun NativeSchedulesPanel(model: NativePulseModel, modifier: Modifier) {
             ) {
                 Text("零 Token 哨兵监控 (${s.watchdogs.size})", Modifier.padding(start = 6.dp, end = 6.dp, top = 4.dp), color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = TextStyle(fontFeatureSettings = "tnum"))
                 if (s.watchdogs.isEmpty()) {
-                    Text("暂无活跃哨兵脚本。可让 Bot 调用 watchdog_task 编写低开销网页/接口巡检脚本，仅在检测到目标变化时唤醒大模型。", Modifier.padding(start = 6.dp, end = 6.dp, bottom = 4.dp), color = c.muted, fontSize = 12.5.sp)
+                    Text("暂无活跃哨兵脚本。可让 Bot 调用 bash(op=\"watchdog_start\") 编写低开销网页/接口巡检脚本，仅在检测到目标变化时唤醒大模型。", Modifier.padding(start = 6.dp, end = 6.dp, bottom = 4.dp), color = c.muted, fontSize = 12.5.sp)
                 } else {
                     s.watchdogs.forEach { w ->
                         val wid = w.optString("task_id").ifBlank { w.optString("watchdog_id").ifBlank { w.optString("id") } }

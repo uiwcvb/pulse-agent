@@ -74,8 +74,11 @@ internal fun NativePulseModel.connectServer(
                 prefs = SecurePrefs.update(appCtx) { s ->
                     s.put("serverUrl", cleanServer)
                     s.put("deviceToken", cleanToken)
+                    s.remove("publicKey")
                 }
                 SecureTransport.invalidateCache()
+                SecureTransport.fetchAndSaveServerPublicKey(appCtx, cleanServer)
+                prefs = SecurePrefs.read(appCtx)
             }
             if (ui.backgroundService) {
                 runCatching { AgentForegroundService.reconnectOrStart(activity) }
@@ -126,11 +129,17 @@ internal fun NativePulseModel.completeQuickApiSetup(
         try {
             val appCtx = activity.applicationContext
             withContext(Dispatchers.IO) {
+                val prevUrl = SecurePrefs.readFastConfig(appCtx).serverUrl.orEmpty().trim().trimEnd('/')
                 prefs = SecurePrefs.update(appCtx) { s ->
                     if (cleanServer.isNotBlank()) s.put("serverUrl", cleanServer)
                     if (cleanToken.isNotBlank()) s.put("deviceToken", cleanToken)
+                    if (cleanServer.isNotBlank() && cleanServer != prevUrl) s.remove("publicKey")
                 }
                 SecureTransport.invalidateCache()
+                if (cleanServer.isNotBlank()) {
+                    SecureTransport.fetchAndSaveServerPublicKey(appCtx, cleanServer)
+                    prefs = SecurePrefs.read(appCtx)
+                }
             }
             if (ui.backgroundService) {
                 runCatching { AgentForegroundService.reconnectOrStart(activity) }
@@ -203,15 +212,15 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
     var directMsg by remember { mutableStateOf("") }
     var directOk by remember { mutableStateOf<Boolean?>(null) }
 
-    var serverUrl by remember(s.serverUrl) { mutableStateOf(s.serverUrl) }
-    var deviceToken by remember(s.deviceTokenInput) { mutableStateOf(s.deviceTokenInput) }
-    var baseUrl by remember(s.apiBaseUrl) {
+    var serverUrl by remember(visible) { mutableStateOf(s.serverUrl) }
+    var deviceToken by remember(visible) { mutableStateOf(s.deviceTokenInput) }
+    var baseUrl by remember(visible) {
         mutableStateOf(
             if (s.apiBaseUrl.isBlank() || s.apiBaseUrl == "https://api.openai.com/v1") "https://api.deepseek.com/v1" else s.apiBaseUrl
         )
     }
-    var apiKey by remember(s.apiKeyInput) { mutableStateOf(s.apiKeyInput) }
-    var modelName by remember(s.defaultModel) {
+    var apiKey by remember(visible) { mutableStateOf(s.apiKeyInput) }
+    var modelName by remember(visible) {
         mutableStateOf(s.defaultModel.ifBlank { "deepseek-chat" })
     }
 
@@ -337,6 +346,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                         label = "设备配对码 (Device Token)",
                         value = deviceToken,
                         placeholder = "粘贴你的 device-token（或上方粘贴 DSCLAW1:）",
+                        secret = true,
                         onChange = { raw ->
                             val parsed = VpsBootstrapEngine.parsePairCode(raw)
                             if (parsed != null) {
@@ -351,8 +361,8 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                     )
                 } else {
                     Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(end = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         VpsBootstrapEngine.PROVIDER_PRESETS.forEach { preset ->
                             val active = selectedPresetId == preset.id
@@ -372,7 +382,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                                             model.updateSettingsField(apiBaseUrl = preset.baseUrl, defaultModel = preset.defaultModel)
                                         }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     preset.label,
@@ -387,6 +397,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                         label = "API Key",
                         value = apiKey,
                         placeholder = "sk-... / AIza...",
+                        secret = true,
                         onChange = { rawKey ->
                             apiKey = rawKey
                             model.updateSettingsField(apiKeyInput = rawKey)
@@ -461,6 +472,18 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                                                 apiKeyInput = apiKey.trim(),
                                                 defaultModel = modelName.trim()
                                             )
+                                            withContext(Dispatchers.IO) {
+                                                val appCtx = model.activity.applicationContext
+                                                runCatching {
+                                                    SecurePrefs.update(appCtx) { st ->
+                                                        val cfg = st.optJSONObject("config") ?: JSONObject()
+                                                        cfg.put("api_base_url", baseUrl.trim())
+                                                            .put("api_key", apiKey.trim())
+                                                            .put("default_model", modelName.trim())
+                                                        st.put("config", cfg)
+                                                    }
+                                                }
+                                            }
                                             directWizardStartSsh = false
                                             directWizardOpen = true
                                         }
@@ -491,9 +514,10 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
 
                 if (needPair && pairModeTab == "key_first") {
                     Text(
-                        "已有 VPS 想直接填 SSH？点这里直接打开安全部署表单 →",
+                        "已有 VPS？点此直填 SSH 一键安全部署 →",
                         color = c.accent,
                         fontSize = 12.sp,
+                        maxLines = 1,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))

@@ -6,7 +6,7 @@
 <br />
 **多端协同个人智能伴侣与跨设备自主执行系统**
 
-[![Release](https://img.shields.io/badge/release-v4.0.45%20(Build%20133)-0A84FF?style=flat-square)](https://github.com/uiwcvb/pulse-agent/releases/latest)
+[![Release](https://img.shields.io/badge/release-v4.0.60%20(Build%20148)-0A84FF?style=flat-square)](https://github.com/uiwcvb/pulse-agent/releases/latest)
 [![Architecture](https://img.shields.io/badge/engine-FastAPI%20%2B%20Node%20DSH%20Sidecar-10B981?style=flat-square)](#-系统架构-architecture)
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Linux%20Cloud%20OS%20%7C%20Desktop-6366F1?style=flat-square)](#-核心能力-features)
 [![License](https://img.shields.io/badge/license-MIT-slate?style=flat-square)](LICENSE)
@@ -113,16 +113,9 @@ cp .env.example .env
 # 编辑 .env，填入你的 OPENAI_BASE_URL、DEEPSEEK_API_KEY 与强随机 AGENT_TOKEN
 ```
 
-### 3. 启动服务端与 Node DSH Sidecar
+### 3. 启动服务端（开源默认直启 FastAPI 网关即可）
 
-**启动 Node DSH Sidecar (`:18199`)**：
-```bash
-cd server/dsh_brain
-npm install
-npm start
-```
-
-**启动 Python FastAPI 网关 (`:18190`)**：
+**启动 Python FastAPI 网关 (`:18190`)**（默认 `BRAIN_ENGINE=auto`，无额外 Node 私有包也能开箱完整运行全部对话、记忆与工具能力）：
 ```bash
 cd server
 python -m venv .venv
@@ -130,6 +123,14 @@ python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 uvicorn main:app --host 127.0.0.1 --port 18190
+```
+
+**（可选高级引擎）Node DSH Sidecar (`:18199`)**：
+仅当你已配置内部 `@deepseek-ai/*` registry 访问权限时才需要启动；未启动时 `BRAIN_ENGINE=auto` 会自动运行内置 Python 推理引擎：
+```bash
+cd server/dsh_brain
+npm install
+npm start
 ```
 
 > 生产环境建议配合 Nginx / Caddy 等反向代理提供 HTTPS，并在 `.env` 中设置 `DS_CLAW_PUBLIC_URL` 与 `PUBLIC_BLOCKED_HOSTS`（你的公网域名或出口 IP，防止云电脑浏览器 SSRF 探测宿主机）。

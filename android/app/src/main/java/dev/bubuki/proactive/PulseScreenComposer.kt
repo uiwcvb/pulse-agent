@@ -157,13 +157,13 @@ internal fun NativeComposer(model: NativePulseModel, bot: PulseBot, onHeight: (I
                                     Text(label, color = tint, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                 }
                             }
-                            PopoverItem("image", "快速拍照") { model.captureQuickPhoto() }
+                            PopoverItem("camera", "快速拍照") { model.captureQuickPhoto() }
                             PopoverItem("image", "相册图片 / 截图") { model.chooseMediaGallery() }
                             PopoverItem("file", "文件 / PDF / 文档") { model.chooseDocuments() }
                             PopoverItem("spark", "立即静默整理上下文") { model.compactBotContext(bot.id) }
                             HorizontalDivider(Modifier.padding(horizontal = 10.dp, vertical = 2.dp), color = c.line.copy(alpha = 0.65f), thickness = 0.5.dp)
                             PopoverItem("cloud", "24/7 云电脑", c.muted) { model.openCloudDesktop() }
-                            PopoverItem("phone", "手机虚拟屏", c.muted) { model.launchFloatingVirtualDisplay() }
+                            PopoverItem("screen", "手机虚拟屏", c.muted) { model.launchFloatingVirtualDisplay() }
                             PopoverItem("moon", "插电夜间值守 (假熄屏)", c.accent) { NightWatchController.openConfigOrStart(model.activity) }
                         }
                     }

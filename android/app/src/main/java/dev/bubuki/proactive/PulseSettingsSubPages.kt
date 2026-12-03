@@ -70,7 +70,11 @@ internal fun SettingsRootCategoriesPage(
                     icon = "cloud",
                     title = "24/7 云电脑",
                     subtitle = "远程桌面与公网快读浏览环境",
-                    value = if (s.computerBot != null) "运行中" else "就绪"
+                    value = when {
+                        !s.online -> "未连接"
+                        s.computerBot != null -> "运行中"
+                        else -> "待配置"
+                    }
                 ) { model.sourceCardBounds = cloudRect; model.openCloudDesktop() }
             }
             HorizontalDivider(Modifier.padding(start = 52.dp), color = c.line.copy(alpha = 0.5f), thickness = 0.5.dp)
@@ -412,18 +416,20 @@ internal fun SettingsPhoneSubPage(model: NativePulseModel, phoneState: RootPhone
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (btnReady) c.fill else c.accent)
                     .iosPressScale(0.96f) { model.connectRootVirtualDisplay() }
-                    .padding(vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     when {
-                        !btnReady -> "连接 Root / Shizuku / ADB"
+                        !btnReady -> "连接虚拟屏权限"
                         phoneState.privilegeMode == "shizuku" -> "Shizuku 已就绪"
                         phoneState.privilegeMode == "wireless_adb" -> "无线 ADB 已就绪"
                         else -> "Root 已授权"
                     },
                     color = if (btnReady) c.green else c.userInk,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.SemiBold)
             }
             Box(
@@ -431,15 +437,70 @@ internal fun SettingsPhoneSubPage(model: NativePulseModel, phoneState: RootPhone
                     .clip(RoundedCornerShape(10.dp))
                     .background(c.fill)
                     .iosPressScale(0.96f) { model.launchFloatingVirtualDisplay() }
-                    .padding(vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     if (phoneState.displayCreated) "展开虚拟屏小窗" else "启动虚拟屏工作区",
                     color = c.ink,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.Medium)
             }
+        }
+    }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("免 Root 辅助与通知权限", color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+        val a11yOk = PulseAccessibilityService.isConnected()
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.fill)
+                .iosPressScale(0.97f) { model.openAccessibilitySettings() }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                Text("无障碍服务（读取节点 @eN）", color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("免 Root 识别界面控件、按钮文本与输入框位置", color = c.muted, fontSize = 11.5.sp)
+            }
+            Text(
+                if (a11yOk) "已开启" else "去开启",
+                color = if (a11yOk) c.green else c.amber,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        val notifListenerOk = AgentNotificationListener.isConnected()
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.fill)
+                .iosPressScale(0.97f) {
+                    runCatching {
+                        model.activity.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                Text("通知使用权（读验证码 / 夜间值守代回）", color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("允许读取系统通知与静默快捷回复，无 Root 也可用", color = c.muted, fontSize = 11.5.sp)
+            }
+            Text(
+                if (notifListenerOk) "已开启" else "去开启",
+                color = if (notifListenerOk) c.green else c.amber,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
     ShizukuSettingsCard(model)
@@ -514,24 +575,28 @@ internal fun SettingsMemorySubPage(model: NativePulseModel) {
             }
             Switch(checked = s.cacheKeepaliveEnabled, onCheckedChange = { model.updateSettingsField(cacheKeepaliveEnabled = it) })
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom
+        ) {
             Box(Modifier.weight(1f)) {
                 PulseInputField(
-                    label = "保活次数 (0-5)",
+                    label = "保活次数(0-5)",
                     value = s.cacheKeepaliveMaxPings,
                     placeholder = "1",
                     onChange = { model.updateSettingsField(cacheKeepaliveMaxPings = it.filter { ch -> ch.isDigit() }) })
             }
             Box(Modifier.weight(1f)) {
                 PulseInputField(
-                    label = "保活间隔 (秒)",
+                    label = "保活间隔(秒)",
                     value = s.cacheKeepaliveIntervalSec,
                     placeholder = "260",
                     onChange = { model.updateSettingsField(cacheKeepaliveIntervalSec = it.filter { ch -> ch.isDigit() }) })
             }
             Box(Modifier.weight(1f)) {
                 PulseInputField(
-                    label = "空闲压缩 (分,0=关)",
+                    label = "空闲压缩(分)",
                     value = s.idleCompactMinutes,
                     placeholder = "9",
                     onChange = { model.updateSettingsField(idleCompactMinutes = it.filter { ch -> ch.isDigit() }) })
@@ -744,6 +809,33 @@ internal fun SettingsRhythmSubPage(model: NativePulseModel, phoneState: RootPhon
                     else -> "去开启"
                 },
                 color = if (notifyOk) c.green else c.amber,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        val listenerConnected = AgentNotificationListener.isConnected()
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.fill)
+                .iosPressScale(0.97f) {
+                    runCatching {
+                        model.activity.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("通知使用权（监听通知 / 静默代回）", color = c.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("开启后可读取验证码并支持夜间值守自动代回", color = c.muted, fontSize = 11.5.sp)
+            }
+            Text(
+                if (listenerConnected) "已开启" else "去开启",
+                color = if (listenerConnected) c.green else c.amber,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )

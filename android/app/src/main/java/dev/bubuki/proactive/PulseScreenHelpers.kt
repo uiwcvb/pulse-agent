@@ -25,6 +25,8 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
@@ -700,9 +702,12 @@ internal fun PulseInputField(
     value: String,
     placeholder: String,
     singleLine: Boolean = true,
+    secret: Boolean = false,
     onChange: (String) -> Unit
 ) {
     val c = LocalPulsePalette.current
+    var revealSecret by remember(label, secret) { mutableStateOf(false) }
+    val masked = secret && !revealSecret
     Column(Modifier.fillMaxWidth()) {
         Text(
             label,
@@ -715,6 +720,7 @@ internal fun PulseInputField(
             value = value,
             onValueChange = onChange,
             singleLine = singleLine,
+            visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
             textStyle = TextStyle(color = c.ink, fontSize = 15.5.sp, lineHeight = 21.sp),
             cursorBrush = SolidColor(c.accent),
             modifier = Modifier.fillMaxWidth()
@@ -722,9 +728,25 @@ internal fun PulseInputField(
                 .background(c.fill.copy(alpha = 0.78f))
                 .padding(horizontal = 13.dp, vertical = 11.dp),
             decorationBox = { inner ->
-                Box(Modifier.heightIn(min = if (singleLine) 21.dp else 88.dp)) {
-                    if (value.isEmpty()) Text(placeholder, color = c.faint, fontSize = 15.5.sp)
-                    inner()
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = if (singleLine) 21.dp else 88.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        if (value.isEmpty()) Text(placeholder, color = c.faint, fontSize = 15.5.sp)
+                        inner()
+                    }
+                    if (secret) {
+                        Text(
+                            if (revealSecret) "隐藏" else "显示",
+                            color = c.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .padding(start = 8.dp)
+                                .clickable { revealSecret = !revealSecret }
+                        )
+                    }
                 }
             }
         )

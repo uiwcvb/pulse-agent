@@ -17,6 +17,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -57,7 +58,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -672,28 +676,24 @@ internal fun NativeHome(
             )
             Column(
                 Modifier.fillMaxWidth()
-                    .animateContentSize(animationSpec = if (reduceMotion) snap() else spring(dampingRatio = 0.82f, stiffness = 380f))
                     .padding(bottom = 12.dp)
             ) {
-                AnimatedVisibility(
-                    visible = showHomePlusHub,
-                    enter = if (reduceMotion) fadeIn(tween(110)) else scaleIn(
-                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-                        initialScale = 0.86f,
-                        transformOrigin = TransformOrigin(0.08f, 1f)
-                    ) + fadeIn(tween(130)),
-                    exit = if (reduceMotion) fadeOut(tween(90)) else scaleOut(
-                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
-                        targetScale = 0.90f,
-                        transformOrigin = TransformOrigin(0.08f, 1f)
-                    ) + fadeOut(tween(100))
-                ) {
-                    Box(Modifier.fillMaxWidth().padding(bottom = 10.dp), contentAlignment = Alignment.BottomStart) {
+                if (showHomePlusHub) {
+                    val density = LocalDensity.current
+                    val popupOffsetY = with(density) { (-62).dp.roundToPx() }
+                    val popupOffsetX = with(density) { 4.dp.roundToPx() }
+                    Popup(
+                        alignment = Alignment.BottomStart,
+                        offset = IntOffset(popupOffsetX, popupOffsetY),
+                        onDismissRequest = { showHomePlusHub = false },
+                        properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)
+                    ) {
                         Column(
                             Modifier.widthIn(min = 216.dp, max = 248.dp)
                                 .shadow(if (c.isDark) 18.dp else 12.dp, RoundedCornerShape(20.dp), ambientColor = Color.Black.copy(alpha = 0.35f), spotColor = Color.Black.copy(alpha = 0.35f))
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(if (c.isDark) c.elevated else c.surface)
+                                .border(0.5.dp, c.line.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
                                 .padding(6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -715,7 +715,7 @@ internal fun NativeHome(
                                     Text(label, color = c.ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                 }
                             }
-                            HomePopItem("image", "快速拍照") { model.captureQuickPhoto() }
+                            HomePopItem("camera", "快速拍照") { model.captureQuickPhoto() }
                             HomePopItem("image", "相册照片 / 截图") { model.chooseMediaGallery() }
                             HomePopItem("file", "浏览文件 / PDF") { model.chooseDocuments() }
                         }
@@ -790,6 +790,10 @@ internal fun NativeHome(
                             .background(if (canQuickSend) c.accent else c.fill)
                             .iosPressScale(0.88f, enabled = canQuickSend) {
                                 val toSend = quickInput.trim()
+                                if (!model.ensurePaired()) {
+                                    model.toast("请先连接中枢服务器或完成 AI 装机向导")
+                                    return@iosPressScale
+                                }
                                 quickInput = ""
                                 showHomePlusHub = false
                                 focus.clearFocus()

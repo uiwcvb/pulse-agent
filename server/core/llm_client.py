@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 from email.utils import parsedate_to_datetime
 import json
+import os
 import re
 import secrets
 import time
@@ -47,10 +48,11 @@ class LLMClient:
         cur_cls = httpx.AsyncClient
         cached = self._http_client
         if cached is None or getattr(cached, 'is_closed', False) or type(cached) is not cur_cls:
+            trust_env = os.getenv('LLM_TRUST_ENV', '1').strip().lower() not in ('0', 'false', 'no')
             self._http_client = cur_cls(
                 timeout=httpx.Timeout(connect=15.0, read=65.0, write=30.0, pool=15.0),
                 limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-                trust_env=False,
+                trust_env=trust_env,
             )
         return self._http_client
 

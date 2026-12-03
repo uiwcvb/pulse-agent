@@ -536,6 +536,16 @@ public class AgentForegroundService extends Service {
                     if(wsGeneration.get()!=myGen||(socket!=null&&socket!=ws))return;
                     connected=false;socket=null;
                     lastDisconnectReason=(reason!=null&&!reason.isEmpty())?reason:("ws_closed_"+code);
+                    if(code==4400){
+                        safeExecute(io, ()->{
+                            try{
+                                SecurePrefs.FastConfig c0=SecurePrefs.readFastConfig(AgentForegroundService.this);
+                                if(c0.serverUrl!=null&&!c0.serverUrl.isEmpty()){
+                                    SecureTransport.fetchAndSaveServerPublicKey(AgentForegroundService.this,c0.serverUrl);
+                                }
+                            }catch(Exception ignored){}
+                        });
+                    }
                     failPendingRpcs("ws_closed");refreshHealth("RETRYING");handler.post(()->retry());
                 }
                 @Override public void onClosing(WebSocket ws,int code,String reason){ws.close(code,reason);}
