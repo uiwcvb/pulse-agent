@@ -92,11 +92,12 @@ window.__ModuleLoader__.load({
       });
     }
     function U() { return window.__DSB_CLIENT_UI__ || null; }
+    function W() { return window.__DSB_WORKSPACE__ || null; }
     function uiCtx() {
       return {
         state: state, apiCall: apiCall, showToast: showToast, autoFitTextarea: autoFitTextarea,
         renderComposerBanners: renderComposerBanners, updateComposerButtons: updateComposerButtons,
-        renderSheets: renderSheets, renderHeaderAndPins: renderHeaderAndPins,
+        renderSheets: renderSheets, renderHeaderAndPins: renderHeaderAndPins, applyLayoutClasses: applyLayoutClasses,
         renderRightLauncher: renderRightLauncher, getActiveBot: getActiveBot,
         escapeHtml: escapeHtml, getRoomMessages: getRoomMessages, friendlyToolLabel: friendlyToolLabel,
         renderBotAvatarSvg: renderBotAvatarSvg, renderSingleMessageHtml: renderSingleMessageHtml,
@@ -253,6 +254,7 @@ window.__ModuleLoader__.load({
       if (qEl && R() && R().buildHeaderBotPillsHtml) {
         qEl.innerHTML = R().buildHeaderBotPillsHtml(state.bots, bot.id, state.streamsByBot, state.sendingByBot);
       }
+      if (W() && W().syncSidebar) W().syncSidebar(uiCtx());
       var pinBar = document.getElementById("dsb-pin-bar");
       if (pinBar) {
         var rawPins = Array.isArray(state.vaultPinned) ? state.vaultPinned : [];
@@ -507,6 +509,7 @@ window.__ModuleLoader__.load({
           '<div class="dsb-chat-stage">' +
             '<header class="dsb-header">' +
               '<div class="dsb-head-left">' +
+                '<button type="button" class="dsb-icon-btn" id="dsb-btn-sb-open" data-toggle-sidebar="1" title="展开助手侧边栏" aria-label="展开助手侧边栏">' + iconSvg("expand", 14) + '</button>' +
                 '<div class="dsb-brand-chip" title="DSB · DeepSeek Bot">' + brandBadge + '<span class="dsb-brand-word">DSB</span></div>' +
                 '<span class="dsb-head-sep" aria-hidden="true"></span>' +
                 '<div class="dsb-nav-pills" id="dsb-quick-bots"></div>' +
@@ -515,7 +518,8 @@ window.__ModuleLoader__.load({
                 '<button type="button" class="dsb-head-status" id="dsb-head-status"></button>' +
                 '<div class="dsb-head-actions">' +
                   '<button type="button" class="dsb-icon-btn" id="dsb-btn-vault" style="position:relative;" title="记忆金库与跨端文件" aria-label="记忆金库与跨端文件">' + iconSvg("vault", 15) + '<span id="dsb-vault-att-badge" style="display:none;position:absolute;top:1px;right:1px;width:14px;height:14px;border-radius:999px;background:#f59e0b;color:#fff;font-size:10px;font-weight:700;line-height:14px;text-align:center;">!</span></button>' +
-                  '<button type="button" class="dsb-icon-btn" id="dsb-btn-studio" title="助理设置" aria-label="助理设置">' + iconSvg("sliders", 15) + '</button>' +
+                  '<button type="button" class="dsb-icon-btn" id="dsb-btn-studio" title="当前助理人设" aria-label="当前助理人设">' + iconSvg("edit", 15) + '</button>' +
+                  '<button type="button" class="dsb-icon-btn" id="dsb-btn-settings" title="全局系统设置" aria-label="全局系统设置">' + iconSvg("sliders", 15) + '</button>' +
                   '<button type="button" class="dsb-icon-btn" id="dsb-btn-more" popovertarget="dsb-more-pop" aria-haspopup="true" aria-controls="dsb-more-pop" title="更多操作与主题 (Ctrl+K)" aria-label="更多操作">' + iconSvg("more", 15) + '</button>' +
                   '<span class="dsb-act-sep" aria-hidden="true"></span>' +
                   '<button type="button" class="dsb-icon-btn" id="dsb-btn-close" title="隐藏工作台" aria-label="隐藏工作台">' + iconSvg("close", 15) + '</button>' +
@@ -809,6 +813,7 @@ window.__ModuleLoader__.load({
           else if (act === "pin") { apiCall("/local/vault", "POST", { op: "pin", text: String(msgObj.text || "").slice(0, 360), bot_id: state.activeBotId }).then(function (r) { if (!r || r.ok === false) { showToast("置顶失败: " + ((r && r.error) || "网络异常")); return; } if (Array.isArray(r.pins)) state.vaultPinned = r.pins; renderHeaderAndPins(); showToast("已钉入当前助理专属置顶记忆"); }); }
           return;
         }
+        if (W() && W().handleWorkspaceClick && W().handleWorkspaceClick(uiCtx(), t)) return;
         if (U() && U().handleSheetClickAction && U().handleSheetClickAction(uiCtx(), t)) return;
       });
       applyLayoutClasses(); renderHeaderAndPins(); renderComposerBanners();
@@ -836,6 +841,7 @@ window.__ModuleLoader__.load({
         if (r && r.rich_md_js && !window.__DSB_RICH_MD__) { var s0 = document.createElement("script"); s0.textContent = r.rich_md_js; document.head.appendChild(s0); }
         if (r && r.render_js && !window.__DSB_RENDER__) { var s = document.createElement("script"); s.textContent = r.render_js; document.head.appendChild(s); }
         if (r && r.client_ui_js && !window.__DSB_CLIENT_UI__) { var s2 = document.createElement("script"); s2.textContent = r.client_ui_js; document.head.appendChild(s2); }
+        if (r && r.workspace_js && !window.__DSB_WORKSPACE__) { var s3 = document.createElement("script"); s3.textContent = r.workspace_js; document.head.appendChild(s3); }
         if (U() && U().ensureStickerToggleBound) U().ensureStickerToggleBound(uiCtx());
         if (r && r.data_url) state.whaleAvatarUrl = r.data_url;
         var oldPane = document.getElementById("dsb-split-pane");

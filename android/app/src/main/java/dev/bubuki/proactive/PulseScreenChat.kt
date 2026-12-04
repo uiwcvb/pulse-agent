@@ -29,6 +29,7 @@ internal fun NativeChat(
     model: NativePulseModel,
     bot: PulseBot,
     modifier: Modifier,
+    isDualPane: Boolean = false,
     hideSharedHeader: Boolean = false,
     onAvatarBounds: (Rect) -> Unit = {},
     onNameBounds: (Rect) -> Unit = {},
@@ -88,37 +89,41 @@ internal fun NativeChat(
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left: Pure minimal back chevron (with optional unread dot only when other bots have unread)
-                    Row(
-                        Modifier.heightIn(min = 40.dp)
-                            .clip(CircleShape)
-                            .iosPressScale(0.92f) {
-                                focus.clearFocus()
-                                model.back()
-                            }
-                            .semantics { contentDescription = "返回主页" }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PulseIcon("back", c.ink, Modifier.size(21.dp))
-                        if (otherUnreadCount > 0) {
-                            Box(
-                                Modifier.padding(start = 3.dp)
-                                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                                    .clip(CircleShape)
-                                    .background(c.accent)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    otherUnreadCount.toString(),
-                                    color = c.userInk,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
+                    // Left: Pure minimal back chevron (hidden on tablet split-view where sidebar is always visible)
+                    if (!isDualPane) {
+                        Row(
+                            Modifier.heightIn(min = 40.dp)
+                                .clip(CircleShape)
+                                .iosPressScale(0.92f) {
+                                    focus.clearFocus()
+                                    model.back()
+                                }
+                                .semantics { contentDescription = "返回主页" }
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PulseIcon("back", c.ink, Modifier.size(21.dp))
+                            if (otherUnreadCount > 0) {
+                                Box(
+                                    Modifier.padding(start = 3.dp)
+                                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                        .clip(CircleShape)
+                                        .background(c.accent)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        otherUnreadCount.toString(),
+                                        color = c.userInk,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                }
                             }
                         }
+                    } else {
+                        Spacer(Modifier.width(6.dp))
                     }
 
                     // Center: Compact Avatar + Name (Tap to open Bot Secondary Page; coordinates shared with Home Hero flight)
@@ -247,7 +252,11 @@ internal fun NativeChat(
             NativeChatRoomViewport(model, activeBot) { chatScrolled = it }
         }
 
-        // 3. Borderless Solid Floating Oval Composer
-        NativeComposer(model, bot, onComposerHeight)
+        // 3. Borderless Solid Floating Oval Composer (centered max-width on tablet/wide panes)
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.widthIn(max = 840.dp).fillMaxWidth()) {
+                NativeComposer(model, bot, onComposerHeight)
+            }
+        }
     }
 }

@@ -66,6 +66,7 @@ internal data class VpsDeployResult(
 internal object VpsBootstrapEngine {
     val PROVIDER_PRESETS = listOf(
         BootstrapProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", "高性价比日常+推理"),
+        BootstrapProviderPreset("mistral", "Mistral", "https://api.mistral.ai/v1", "mistral-large-latest", "高速多语言与代码"),
         BootstrapProviderPreset("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat-v3-0324", "多模型聚合网关"),
         BootstrapProviderPreset("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "国内高速节点"),
         BootstrapProviderPreset("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "Google 多模态"),
@@ -73,8 +74,80 @@ internal object VpsBootstrapEngine {
         BootstrapProviderPreset("custom", "自定义", "", "", "任意 OpenAI 兼容接口")
     )
 
+    private val NON_CHAT_MODEL_TOKENS = listOf(
+        "embed", "ocr", "tts", "whisper", "moderation", "rerank", "audio", "speech", "image", "dall-e", "transcribe"
+    )
+
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val ACTION_TAG_REGEX = Regex("\\[\\[ACTION:([A-Z0-9_]+)\\]\\]")
+
+    fun parseModelIdsFromJson(rawBody: String): List<String> {
+        val root = runCatching { JSONObject(rawBody) }.getOrNull() ?: return emptyList()
+        val data = root.optJSONArray("data") ?: root.optJSONArray("models") ?: return emptyList()
+        val seen = LinkedHashSet<String>()
+        for (i in 0 until data.length()) {
+            val item = data.opt(i)
+            val id = when (item) {
+                is JSONObject -> item.optString("id", item.optString("name", "")).trim()
+                is String -> item.trim()
+                else -> ""
+            }
+            if (id.isNotEmpty()) seen.add(id)
+        }
+        val chatFirst = mutableListOf<String>()
+        val otherModels = mutableListOf<String>()
+        for (id in seen) {
+            val low = id.lowercase()
+            if (NON_CHAT_MODEL_TOKENS.any { tok -> low.contains(tok) }) otherModels.add(id)
+            else chatFirst.add(id)
+        }
+        return chatFirst + otherModels
+    }
+
+    suspend fun fetchModelsDirect(
+        baseUrl: String,
+        apiKey: String
+    ): Pair<List<String>, String> = withContext(Dispatchers.IO) {
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanKey = apiKey.trim()
+        if (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://")) {
+            return@withContext emptyList<String>() to "请先填写有效的 API Base URL（以 http:// 或 https:// 开头）"
+        }
+        if (cleanKey.isBlank()) {
+            return@withContext emptyList<String>() to "请先填写 API Key 再获取模型列表"
+        }
+        val client = SecureTransport.HTTP.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+        try {
+            val modReq = Request.Builder()
+                .url("$cleanBase/models")
+                .header("Authorization", "Bearer $cleanKey")
+                .get()
+                .build()
+            client.newCall(modReq).execute().use { resp ->
+                val txt = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    val ids = parseModelIdsFromJson(txt)
+                    if (ids.isEmpty()) {
+                        return@withContext emptyList<String>() to "接口已连通，但未返回模型列表，请手动填写模型名"
+                    }
+                    return@withContext ids to "已获取 ${ids.size} 个可用模型，点选即可使用"
+                }
+                if (resp.code == 401 || resp.code == 403) {
+                    return@withContext emptyList<String>() to "API Key 无效或无权限 (HTTP ${resp.code})"
+                }
+                val errMsg = runCatching {
+                    JSONObject(txt).optJSONObject("error")?.optString("message").orEmpty()
+                }.getOrDefault("")
+                return@withContext emptyList<String>() to (errMsg.ifBlank { "获取模型列表失败 (HTTP ${resp.code})" })
+            }
+        } catch (e: Exception) {
+            return@withContext emptyList<String>() to "请求 /models 失败：${PulseErrors.safeError(e)}"
+        }
+    }
 
     fun inferPresetForKey(apiKey: String): BootstrapProviderPreset? {
         val k = apiKey.trim()

@@ -533,6 +533,7 @@ internal data class NativePulseState(
     val onboardingCompleted: Boolean = false,
     val cloudDesktopConfigured: Boolean = false,
     val quickGateDismissed: Boolean = false,
+    val forceQuickGate: Boolean = false,
     val promptPreview: JSONObject? = null,
     val promptPreviewLoading: Boolean = false,
     val healthDialogOpen: Boolean = false,

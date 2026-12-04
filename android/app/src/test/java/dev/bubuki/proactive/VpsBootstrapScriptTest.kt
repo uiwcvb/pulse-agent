@@ -41,4 +41,26 @@ class VpsBootstrapScriptTest {
         assertTrue("computer-token must live in cloud-computer dir", desktopSc.contains("/opt/proactive-agent/cloud-computer/computer-token"))
         assertFalse("computer-token must not live inside chmod-700 data dir", desktopSc.contains("/opt/proactive-agent/data/computer-token"))
     }
+
+    @Test
+    fun parseModelIdsOrdersChatModelsBeforeEmbeddingsAndDeduplicates() {
+        val raw = """
+            {
+              "data": [
+                {"id": "mistral-embed"},
+                {"id": "deepseek-v4-1-flash-1017"},
+                {"id": "mistral-ocr-latest"},
+                {"id": "mistral-large-latest"},
+                {"id": "deepseek-v4-1-flash-1017"}
+              ]
+            }
+        """.trimIndent()
+        val parsed = VpsBootstrapEngine.parseModelIdsFromJson(raw)
+        assertEquals(
+            listOf("deepseek-v4-1-flash-1017", "mistral-large-latest", "mistral-embed", "mistral-ocr-latest"),
+            parsed
+        )
+        assertTrue(VpsBootstrapEngine.PROVIDER_PRESETS.any { it.id == "mistral" && it.baseUrl == "https://api.mistral.ai/v1" })
+        assertTrue(VpsBootstrapEngine.PROVIDER_PRESETS.any { it.id == "custom" && it.baseUrl.isEmpty() })
+    }
 }

@@ -85,18 +85,28 @@ export async function handleLocalRequest(localPath, method = "GET", body = null)
     let richMdJs = "";
     let renderJs = "";
     let clientUiJs = "";
+    let workspaceJs = "";
     let dataUrl = "";
     try { css = fs.readFileSync(path.join(__dirname, "assets", "dsb-ui.css"), "utf8"); } catch {}
     try { richMdJs = fs.readFileSync(path.join(__dirname, "assets", "dsb-rich-md.js"), "utf8"); } catch {}
     try { renderJs = fs.readFileSync(path.join(__dirname, "assets", "dsb-render.js"), "utf8"); } catch {}
     try { clientUiJs = fs.readFileSync(path.join(__dirname, "assets", "client-ui.js"), "utf8"); } catch {}
+    try { workspaceJs = fs.readFileSync(path.join(__dirname, "assets", "dsb-workspace.js"), "utf8"); } catch {}
     try {
       const jpgP = path.join(__dirname, "assets", "whale_avatar.jpg");
       const pngP = path.join(__dirname, "assets", "whalechan_avatar.png");
       if (fs.existsSync(jpgP)) dataUrl = `data:image/jpeg;base64,${fs.readFileSync(jpgP).toString("base64")}`;
       else if (fs.existsSync(pngP)) dataUrl = `data:image/png;base64,${fs.readFileSync(pngP).toString("base64")}`;
     } catch {}
-    return { ok: true, css, rich_md_js: richMdJs, render_js: renderJs, client_ui_js: clientUiJs, data_url: dataUrl };
+    return {
+      ok: true,
+      css,
+      rich_md_js: richMdJs,
+      render_js: renderJs,
+      client_ui_js: clientUiJs,
+      workspace_js: workspaceJs,
+      data_url: dataUrl,
+    };
   }
 
   if (clean === "/local/panorama" || clean === "/local/bot-sessions" || clean.startsWith("/local/bots")) {
@@ -483,6 +493,88 @@ export async function handleLocalRequest(localPath, method = "GET", body = null)
       return cachedStickersPayload;
     }
     return { ok: false, sticker_packs: [], error: r?.error || r?.detail || "获取表情包列表失败" };
+  }
+
+  if (clean === "/local/settings") {
+    const op = String(body?.op || (method === "GET" ? "get" : "save")).trim().toLowerCase();
+    const cfg = loadLocalConfig();
+    if (op === "get") {
+      const [statusRes, configRes] = await Promise.all([
+        cloudFetch("/api/status", "GET", null, 8000).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+        cloudFetch("/api/config", "GET", null, 8000).catch((e) => ({ ok: false, error: String(e?.message || e) })),
+      ]);
+      return {
+        ok: true,
+        bridge: {
+          server_url: cfg.server_url || "",
+          has_token: Boolean(cfg.token && cfg.token !== "dsclaw-default-token"),
+          local_port: Number(cfg.local_port || 18195),
+          vps_online: Boolean(runtimeState.vpsOnline),
+          phone_online: Boolean(runtimeState.phoneOnline),
+          rtt_ms: Number(netTelemetry.lastRttMs || 0),
+        },
+        status: statusRes || {},
+        config: configRes || {},
+      };
+    }
+    if (op === "save_bridge") {
+      let nextUrl = String(body?.server_url || "").trim();
+      let nextTok = String(body?.token || "").trim();
+      const rawCode = String(body?.pair_code || nextUrl).trim();
+      if (/^DSCLAW1:/i.test(rawCode) || rawCode.includes("|")) {
+        const cleaned = rawCode.replace(/^DSCLAW1:/i, "").trim();
+        const sep = cleaned.lastIndexOf("|");
+        if (sep > 0 && sep < cleaned.length - 1) {
+          nextUrl = cleaned.slice(0, sep).trim();
+          nextTok = cleaned.slice(sep + 1).trim();
+        }
+      }
+      nextUrl = nextUrl.replace(/\/+$/, "");
+      if (!/^https?:\/\//i.test(nextUrl)) {
+        return { ok: false, error: "请输入有效的 http:// 或 https:// 中枢地址" };
+      }
+      const nextCfg = {
+        ...cfg,
+        server_url: nextUrl,
+        ...(nextTok ? { token: nextTok } : {}),
+        updated_at: new Date().toISOString(),
+      };
+      try {
+        fs.writeFileSync(path.join(__dirname, "bridge_config.json"), JSON.stringify(nextCfg, null, 2) + "\n", "utf8");
+      } catch (e) {
+        return { ok: false, error: `写入 bridge_config.json 失败: ${e?.message || e}` };
+      }
+      triggerInstantReconnect("settings_bridge_updated");
+      return { ok: true, server_url: nextUrl };
+    }
+    if (op === "fetch_models_direct") {
+      const cleanBase = String(body?.base_url || "").trim().replace(/\/+$/, "");
+      const cleanKey = String(body?.api_key || "").trim();
+      if (!/^https?:\/\//i.test(cleanBase)) return { ok: false, models: [], error: "请先填写有效的 API Base URL" };
+      if (!cleanKey) {
+        const r = await cloudFetch("/api/models", "POST", { base_url: cleanBase }, 15000).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+        return { ok: r?.ok !== false, models: Array.isArray(r?.models) ? r.models : [], error: r?.error || "" };
+      }
+      try {
+        const resp = await fetch(`${cleanBase}/models`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${cleanKey}` },
+          signal: AbortSignal.timeout(20000),
+        });
+        const raw = await resp.text();
+        if (!resp.ok) return { ok: false, models: [], error: `获取模型失败 (HTTP ${resp.status})` };
+        const parsed = JSON.parse(raw);
+        const arr = Array.isArray(parsed?.data) ? parsed.data : (Array.isArray(parsed?.models) ? parsed.models : []);
+        const ids = Array.from(new Set(arr.map((x) => (typeof x === "string" ? x : String(x?.id || x?.name || ""))).map((s) => s.trim()).filter(Boolean)));
+        return { ok: true, models: ids };
+      } catch (e) {
+        return { ok: false, models: [], error: String(e?.message || e) };
+      }
+    }
+    const patch = body?.patch && typeof body.patch === "object" ? body.patch : {};
+    const saved = await cloudFetch("/api/config", "POST", patch, 15000).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+    if (!saved || saved.ok === false) return { ok: false, error: saved?.error || "同步云端配置失败" };
+    return { ok: true, config: saved };
   }
 
   if (clean === "/local/reconnect") {

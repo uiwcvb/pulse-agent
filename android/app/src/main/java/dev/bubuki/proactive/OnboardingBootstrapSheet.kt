@@ -69,14 +69,14 @@ internal fun LocalBootstrapWizardOverlay(
             BootstrapChatMessage(
                 role = "assistant",
                 content = buildString {
-                    appendLine("接口已经验通啦，当前直连模型 `${initialModel.ifBlank { "deepseek-chat" }}`！")
+                    appendLine("第 2 步 API 已经验通，当前直连模型 `${initialModel.ifBlank { "deepseek-chat" }}`！")
                     appendLine()
-                    appendLine("接下来我带你把整套系统搭好，全程只需 3 步：")
-                    appendLine("1. **搭起云端大脑 + 24/7 云桌面**：点下方「填 VPS SSH 一键搭建」，把一台空白 Ubuntu/Debian VPS 的 SSH 填进加密卡片（**凭据只在本机直连 SSH，绝不发给大模型**），系统会自动把中枢和云端桌面一次装齐；")
-                    appendLine("2. **手机免 Root 控屏**：打开系统无线调试启动 Shizuku 后点一键授权（切 5G 流量不断线）；")
-                    appendLine("3. **用启动 Skill 自动配好电脑**：云端就绪后会生成一段指令，发给你电脑上的 AI，电脑会自动配对上线。")
+                    appendLine("现在进入 **第 3 步：把我移植安装到你的服务器 / 电脑上**：")
+                    appendLine("1. **一键 SSH 移植到 Linux 服务器（推荐）**：点下方「填服务器 SSH · 一键移植」，填好服务器地址和登录信息（**凭据只在本机直连 SSH，绝不发给大模型**），我会把中枢大脑 + 24/7 云电脑一次装齐并自动回连配对；")
+                    appendLine("2. **电脑接入**：部署完成后会直接生成配对指令，发给你电脑上的 AI 或终端即可让电脑一起上线；")
+                    appendLine("3. **免 Root 控屏增强**：随时可点「免 Root Shizuku」启用后台独立虚拟屏。")
                     appendLine()
-                    append("有什么问题直接问我，或者现在点下面按钮开始 👇")
+                    append("准备好了就直接点下面按钮，或者问我任何装机问题 👇")
                 },
                 actions = listOf("OPEN_SSH_DEPLOY", "OPEN_SHIZUKU", "OPEN_PAIR_EXISTING")
             )
@@ -132,9 +132,10 @@ internal fun LocalBootstrapWizardOverlay(
         Modifier
             .fillMaxSize()
             .background(c.bg)
-            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime))
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.ime)),
+        contentAlignment = Alignment.TopCenter
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.widthIn(max = 780.dp).fillMaxSize()) {
             Surface(color = c.surface.copy(alpha = 0.96f), tonalElevation = 0.dp) {
                 Column {
                     Row(
@@ -142,17 +143,17 @@ internal fun LocalBootstrapWizardOverlay(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         PulseRoundButton("close", "关闭向导", {
-                        val done = deployedResult
-                        if (done?.ok == true) {
-                            model.connectServer(done.serverUrl, done.deviceToken)
-                        }
-                        onDismiss()
-                    }, background = true)
+                            val done = deployedResult
+                            if (done?.ok == true) {
+                                model.connectServer(done.serverUrl, done.deviceToken)
+                            }
+                            onDismiss()
+                        }, background = true)
                         Column(Modifier.padding(start = 10.dp, end = 8.dp).weight(1f)) {
-                            Text("AI 装机向导（仅 API Key 直连）", color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("第 3 步 · AI 自举移植到服务器", color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             Text(
                                 if (deployedResult?.ok == true) "云端与云桌面已就绪 · 可复制电脑接入指令"
-                                else "尚未连接中枢 · 可一键部署或配对",
+                                else "API 已连通 · 填入服务器 SSH 即可自动移植安装",
                                 color = if (deployedResult?.ok == true) c.green else c.muted,
                                 fontSize = 11.5.sp,
                                 maxLines = 1
@@ -160,11 +161,11 @@ internal fun LocalBootstrapWizardOverlay(
                         }
                         Box(
                             Modifier.clip(RoundedCornerShape(10.dp))
-                                .background(c.accent.copy(alpha = 0.14f))
+                                .background(c.accent)
                                 .iosPressScale(0.95f) { showSshDialog = true }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
                         ) {
-                            Text("SSH 搭建", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("SSH 一键移植", color = c.userInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     HorizontalDivider(color = c.line.copy(alpha = 0.5f), thickness = 0.5.dp)
@@ -173,7 +174,7 @@ internal fun LocalBootstrapWizardOverlay(
 
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
                 contentPadding = PaddingValues(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -201,7 +202,7 @@ internal fun LocalBootstrapWizardOverlay(
                     ) {
                         Box(
                             Modifier
-                                .widthIn(max = 330.dp)
+                                .widthIn(max = 560.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(if (isUser) c.userBubble else c.aiBubble)
                                 .border(

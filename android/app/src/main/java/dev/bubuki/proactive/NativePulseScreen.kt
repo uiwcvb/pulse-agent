@@ -173,19 +173,20 @@ internal fun NativePulseScreen(model: NativePulseModel) {
                     Modifier.fillMaxSize()
                         .clipToBounds()
                 ) {
-                    val isTabletDualPane = maxWidth >= 600.dp && maxHeight >= 500.dp && !isCloudFullscreenLandscape
+                    val isTabletDualPane = maxWidth >= 720.dp && maxHeight >= 460.dp && !isCloudFullscreenLandscape
                     dualPaneLayout = isTabletDualPane
                     val shownPanel = state.activePanel ?: retainedPanel
 
                     if (isTabletDualPane) {
                         val pFraction = panelDragBack?.let { 1f - it } ?: panelProgress.value
                         val activeBot = model.bot() ?: state.bots.firstOrNull()
+                        val sidebarWidth = if (maxWidth >= 1040.dp) 336.dp else 300.dp
                         Row(Modifier.fillMaxSize().background(colors.bg)) {
-                            NativeHome(
-                                model,
-                                Modifier.width(330.dp).fillMaxHeight(),
-                                phoneState,
-                                selectedBotId = activeBot?.id
+                            TabletSidebarPane(
+                                model = model,
+                                phoneState = phoneState,
+                                selectedBotId = activeBot?.id,
+                                modifier = Modifier.width(sidebarWidth).fillMaxHeight()
                             )
                             Box(Modifier.width(0.5.dp).fillMaxHeight().background(colors.line))
                             BoxWithConstraints(
@@ -204,9 +205,10 @@ internal fun NativePulseScreen(model: NativePulseModel) {
                                         )
                                     ) {
                                         NativeChat(
-                                            model,
-                                            activeBot,
-                                            Modifier.fillMaxSize()
+                                            model = model,
+                                            bot = activeBot,
+                                            modifier = Modifier.fillMaxSize(),
+                                            isDualPane = true
                                         ) { composerHeight = it }
                                         if (pFraction > 0.01f) {
                                             Box(
@@ -215,6 +217,8 @@ internal fun NativePulseScreen(model: NativePulseModel) {
                                             )
                                         }
                                     }
+                                } else {
+                                    TabletEmptyChatPlaceholder(model, Modifier.fillMaxSize())
                                 }
                                 if (shownPanel != null && pFraction > 0.001f) {
                                     Box(
@@ -809,9 +813,9 @@ internal fun NativeChatRoomViewport(
             }
         } else {
             LazyColumn(
-                Modifier.fillMaxSize().semantics { contentDescription = "对话消息" },
+                Modifier.fillMaxHeight().widthIn(max = 840.dp).fillMaxWidth().align(Alignment.TopCenter).semantics { contentDescription = "对话消息" },
                 state = list,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 items(
                     count = messages.size,

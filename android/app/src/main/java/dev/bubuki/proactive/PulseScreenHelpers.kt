@@ -635,12 +635,17 @@ internal fun SettingsCategoryRow(
     title: String,
     subtitle: String,
     value: String,
+    selected: Boolean = false,
     onClick: () -> Unit
 ) {
     val c = LocalPulsePalette.current
     val haptics = LocalHapticFeedback.current
     Row(
         Modifier.fillMaxWidth()
+            .then(
+                if (selected) Modifier.background(c.accent.copy(alpha = if (c.isDark) 0.16f else 0.10f))
+                else Modifier
+            )
             .iosPressScale(0.98f) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
@@ -649,13 +654,20 @@ internal fun SettingsCategoryRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(c.accent.copy(alpha = 0.14f)),
+            Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(c.accent.copy(alpha = if (selected) 0.24f else 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             PulseIcon(icon, c.accent, Modifier.size(17.dp))
         }
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
-            Text(title, color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(
+                title,
+                color = c.ink,
+                fontSize = 15.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             if (subtitle.isNotBlank()) {
                 Text(subtitle, color = c.muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -663,15 +675,15 @@ internal fun SettingsCategoryRow(
         if (value.isNotBlank()) {
             Text(
                 value,
-                color = c.muted,
+                color = if (selected) c.accent else c.muted,
                 fontSize = 12.5.sp,
-                modifier = Modifier.padding(horizontal = 6.dp),
+                modifier = Modifier.widthIn(max = 96.dp).padding(horizontal = 6.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(fontFeatureSettings = "tnum")
             )
         }
-        PulseIcon("next", c.faint, Modifier.size(15.dp))
+        PulseIcon("next", if (selected) c.accent else c.faint, Modifier.size(15.dp))
     }
 }
 
@@ -703,6 +715,7 @@ internal fun PulseInputField(
     placeholder: String,
     singleLine: Boolean = true,
     secret: Boolean = false,
+    clearable: Boolean = false,
     onChange: (String) -> Unit
 ) {
     val c = LocalPulsePalette.current
@@ -735,6 +748,19 @@ internal fun PulseInputField(
                     Box(Modifier.weight(1f)) {
                         if (value.isEmpty()) Text(placeholder, color = c.faint, fontSize = 15.5.sp)
                         inner()
+                    }
+                    if (clearable && value.isNotEmpty()) {
+                        Box(
+                            Modifier.padding(start = 6.dp)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(c.muted.copy(alpha = 0.22f))
+                                .clickable { onChange("") }
+                                .semantics { contentDescription = "清空$label" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            PulseIcon("close", c.ink.copy(alpha = 0.75f), Modifier.size(12.dp))
+                        }
                     }
                     if (secret) {
                         Text(

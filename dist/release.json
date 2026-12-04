@@ -1,15 +1,15 @@
 {
-  "version": "4.0.58",
-  "version_name": "4.0.58",
-  "versionName": "4.0.58",
-  "tag_name": "v4.0.58",
-  "version_code": 146,
-  "versionCode": 146,
-  "build": 146,
-  "published_at": "2026-11-29T23:00:14.070022+08:00",
-  "apk_size": 34105698,
-  "sha256": "fe85ba4d4125ad2ae530e6dffd1b181ceee86b88b3d07506f4b7b2d0fa997fc5",
+  "version": "4.0.62",
+  "version_name": "4.0.62",
+  "versionName": "4.0.62",
+  "tag_name": "v4.0.62",
+  "version_code": 150,
+  "versionCode": 150,
+  "build": 150,
+  "published_at": "2026-12-04T14:15:00+08:00",
+  "apk_size": 34252318,
+  "sha256": "030551a06c02da4e1411c47f9495f14088b13f5dddda48261fa5f0305f632c85",
   "download_url": "/proactive-agent/download/proactive-agent.apk",
-  "notes": "v4.0.58 (Build 146): 1) 根治发消息假思考几十秒实际未发出（/api/chat 拆出短超时 12s + 驱逐坏连接携同一 client_msg_id 幂等重试 1 次 + 严格区分发送中与思考中状态）；2) 根治偶发不召回（放宽向量冷启动与混合召回外层等待至 4.5s、内部子查询 3.0s，绝不用降级毒兜底并补日志）；3) 修复 BUG-2026-11-29-05（+ 附件面板改为真悬浮 Popup，零挤压右侧零黑屏）与 BUG-2026-11-29-03（云电脑滚轮优先走 CDP 原生滚轮防 xdotool 超时）；4) 操控手机全程防熄屏（独立 1x1 透明穿透 FLAG_KEEP_SCREEN_ON 保亮悬浮层，有无 Root 均有效）；5) 新增无 Root 插电夜间值守（OLED 全黑假熄屏 + 拔电/高温自动退出 + 通知栏 RemoteInput 静默直回 + 白名单安全护栏）。",
-  "body": "v4.0.58 (Build 146): 1) 根治发消息假思考几十秒实际未发出（/api/chat 拆出短超时 12s + 驱逐坏连接携同一 client_msg_id 幂等重试 1 次 + 严格区分发送中与思考中状态）；2) 根治偶发不召回（放宽向量冷启动与混合召回外层等待至 4.5s、内部子查询 3.0s，绝不用降级毒兜底并补日志）；3) 修复 BUG-2026-11-29-05（+ 附件面板改为真悬浮 Popup，零挤压右侧零黑屏）与 BUG-2026-11-29-03（云电脑滚轮优先走 CDP 原生滚轮防 xdotool 超时）；4) 操控手机全程防熄屏（独立 1x1 透明穿透 FLAG_KEEP_SCREEN_ON 保亮悬浮层，有无 Root 均有效）；5) 新增无 Root 插电夜间值守（OLED 全黑假熄屏 + 拔电/高温自动退出 + 通知栏 RemoteInput 静默直回 + 白名单安全护栏）。"
+  "notes": "v4.0.62 (Build 150): 1) 平板/大屏端全新适配（横屏双栏固定侧边栏+居中对话流、设置 Master-Detail 双栏、竖屏居中单栏）；2) 新手引导三步重构（先授本机固定核心权限 -> 填 API 与直连 /models 获取并选模型，彻底修复清空 Base URL 回弹 DeepSeek 问题 -> AI 自举通过 SSH 移植上云）；3) 设置页重分类与二级菜单重构（5大分组、9个聚焦二级子页，消除重复项）；4) DeepSeek 桌面端升级双栏工作台（可折叠 268px 助手列表侧栏 + 4 标签页全局系统设置与直连 /models 选模型）。",
+  "body": "v4.0.62 (Build 150): 1) 平板/大屏端全新适配（横屏双栏固定侧边栏+居中对话流、设置 Master-Detail 双栏、竖屏居中单栏）；2) 新手引导三步重构（先授本机固定核心权限 -> 填 API 与直连 /models 获取并选模型，彻底修复清空 Base URL 回弹 DeepSeek 问题 -> AI 自举通过 SSH 移植上云）；3) 设置页重分类与二级菜单重构（5大分组、9个聚焦二级子页，消除重复项）；4) DeepSeek 桌面端升级双栏工作台（可折叠 268px 助手列表侧栏 + 4 标签页全局系统设置与直连 /models 选模型）。"
 }

@@ -262,6 +262,7 @@ proactive-personal-agent/
 - `desktop/dsh-plugin/client.js` — Main split-pane UI controller & direct CSS Grid drawer toggle
 - `desktop/dsh-plugin/assets/client-ui.js` — Vault drawer, Bot studio, vector delete & sync payload UI adapters
 - `desktop/dsh-plugin/assets/dsb-rich-md.js` — Zero-dependency LaTeX (true fractions/sqrt/cases), Mermaid SVG flowchart, `<details>`/`<kbd>`/tasks/footnotes & `vector_recall` card renderer
+- `desktop/dsh-plugin/assets/dsb-workspace.js` — Responsive dual-pane desktop workspace sidebar (bot roster, live previews, quick dock) & tabbed global System Settings dialog with direct `/models` fetch
 - `desktop/dsh-plugin/assets/dsb-render.js` — Markdown/LaTeX/SVG renderer, per-bot pin isolation, `ctx_tokens` telemetry, `renderTurnProcessHtml` drawer markup & `1/2/3/4` variant switcher
 - `desktop/dsh-plugin/assets/dsb-ui.css` — Apple-HIG palette, high-contrast user bubbles, rich-markdown/Mermaid/vector-recall styles & `grid-template-rows: 0fr -> 1fr` drawer transitions
 
@@ -306,7 +307,10 @@ proactive-personal-agent/
 - `android/app/src/main/java/dev/bubuki/proactive/BotMotionEngine.kt` — 10-DOF procedural spring rig (`BotMotionRig`), secondary-lag accessory inertia, 56 living actions (`BotActionId` #01..#56) & tilt/shake sensor coupling
 - `android/app/src/main/java/dev/bubuki/proactive/BotWardrobeRenderer.kt` — 5-slot vector wardrobe models, preset catalog, custom SVG Path skeletal Canvas renderer & finishes/auras
 - `android/app/src/main/java/dev/bubuki/proactive/BotWardrobeSheet.kt` — Long-press glassmorphic wardrobe sheet (`Day N · ✦ Balance`), live try-on showcase & home-react/vector-reindex API helpers
-- `android/app/src/main/java/dev/bubuki/proactive/OnboardingApiGate.kt` — First-run zero-server API key gate, pair code gate & non-root Shizuku / Wireless ADB cards
+- `android/app/src/main/java/dev/bubuki/proactive/OnboardingApiGate.kt` — 3-step first-run onboarding wizard (permissions first -> zero-bounce API/URL + direct `/models` picker -> AI SSH self-bootstrap) & existing-hub pairing
+- `android/app/src/main/java/dev/bubuki/proactive/OnboardingPermissionsStep.kt` — Shared live device-permissions snapshot & one-tap checklist card reused by onboarding Step 1 and Settings Permissions Center
+- `android/app/src/main/java/dev/bubuki/proactive/PhonePrivilegeCards.kt` — Non-root Shizuku & built-in Wireless ADB virtual display authorization cards
+- `android/app/src/main/java/dev/bubuki/proactive/PulseTabletLayout.kt` — Tablet split-view sidebar (`TabletSidebarPane`) and wide-screen empty chat placeholder
 - `android/app/src/main/java/dev/bubuki/proactive/OnboardingBootstrapSheet.kt` — Local direct-LLM setup wizard & secure SSH VPS + Cloud Desktop deploy sheet
 - `android/app/src/main/java/dev/bubuki/proactive/VpsBootstrapEngine.kt` — Direct OpenAI-compatible bootstrap chat, pair-code parser & JSch SSH VPS/cloud-desktop provisioner
 - `android/app/src/main/java/dev/bubuki/proactive/PulseAppleDesign.kt` — Apple HIG spring specs & press feedback modifiers

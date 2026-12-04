@@ -121,11 +121,15 @@ function loadDesktopUiSandbox() {
     console,
   };
   win.window = win;
+  const richMdCode = fs.readFileSync(path.join(REPO_ROOT, "desktop/dsh-plugin/assets/dsb-rich-md.js"), "utf8");
   const renderCode = fs.readFileSync(path.join(REPO_ROOT, "desktop/dsh-plugin/assets/dsb-render.js"), "utf8");
   const uiCode = fs.readFileSync(path.join(REPO_ROOT, "desktop/dsh-plugin/assets/client-ui.js"), "utf8");
+  const wsCode = fs.readFileSync(path.join(REPO_ROOT, "desktop/dsh-plugin/assets/dsb-workspace.js"), "utf8");
+  vm.runInNewContext(richMdCode, sandbox, { filename: "dsb-rich-md.js" });
   vm.runInNewContext(renderCode, sandbox, { filename: "dsb-render.js" });
   vm.runInNewContext(uiCode, sandbox, { filename: "client-ui.js" });
-  return { R: win.__DSB_RENDER__, U: win.__DSB_CLIENT_UI__, MiniEl };
+  vm.runInNewContext(wsCode, sandbox, { filename: "dsb-workspace.js" });
+  return { R: win.__DSB_RENDER__, U: win.__DSB_CLIENT_UI__, W: win.__DSB_WORKSPACE__, MiniEl };
 }
 
 describe("DSH Desktop UI Renderer & Client Modules", () => {
@@ -206,10 +210,10 @@ describe("DSH Desktop UI Renderer & Client Modules", () => {
     assert.equal(U.getFilteredSlashCommands("hello", cmds).length, 0);
   });
 
-  it("reconciles history DOM by key, reusing unchanged nodes and deferring only messages before the trailing 8", () => {
+  it("reconciles history DOM by key, reusing unchanged nodes and deferring only messages before the trailing 12", () => {
     const { R, U, MiniEl } = loadDesktopUiSandbox();
     const historyEl = new MiniEl("div");
-    const msgs = Array.from({ length: 12 }, (_, idx) => ({
+    const msgs = Array.from({ length: 16 }, (_, idx) => ({
       id: `m-${idx}`,
       role: idx % 2 === 0 ? "user" : "assistant",
       kind: "chat",
@@ -223,24 +227,56 @@ describe("DSH Desktop UI Renderer & Client Modules", () => {
     };
     const r1 = U.reconcileChatHistory(ctx, historyEl, msgs, { id: "pc_engineer", name: "司工" });
     assert.equal(r1.changed, true);
-    assert.equal(historyEl.children.length, 12);
-    // First 4 (indices 0..3) are deferred; trailing 8 (indices 4..11) are NOT deferred
+    assert.equal(historyEl.children.length, 16);
+    // First 4 (indices 0..3) are deferred; trailing 12 (indices 4..15) are NOT deferred
     assert.equal(historyEl.children[0].classList.contains("is-deferred"), true);
     assert.equal(historyEl.children[3].classList.contains("is-deferred"), true);
     assert.equal(historyEl.children[4].classList.contains("is-deferred"), false);
-    assert.equal(historyEl.children[11].classList.contains("is-deferred"), false);
+    assert.equal(historyEl.children[15].classList.contains("is-deferred"), false);
 
     const preservedFirstNode = historyEl.children[0];
-    const preservedTailNode = historyEl.children[10];
+    const preservedTailNode = historyEl.children[14];
     // Append one new message and re-reconcile
-    const msgs2 = [...msgs, { id: "m-12", role: "user", kind: "chat", text: "newest", time: "15:11" }];
+    const msgs2 = [...msgs, { id: "m-16", role: "user", kind: "chat", text: "newest", time: "15:11" }];
     const r2 = U.reconcileChatHistory(ctx, historyEl, msgs2, { id: "pc_engineer", name: "司工" });
     assert.equal(r2.addedNew, true);
-    assert.equal(historyEl.children.length, 13);
+    assert.equal(historyEl.children.length, 17);
     assert.equal(historyEl.children[0], preservedFirstNode);
-    assert.equal(historyEl.children[10], preservedTailNode);
-    // Index 4 is now 9th from end -> toggled to is-deferred without losing element identity
+    assert.equal(historyEl.children[14], preservedTailNode);
+    // Index 4 is now 13th from end -> toggled to is-deferred without losing element identity
     assert.equal(historyEl.children[4].classList.contains("is-deferred"), true);
-    assert.equal(historyEl.children[12].classList.contains("is-deferred"), false);
+    assert.equal(historyEl.children[16].classList.contains("is-deferred"), false);
+  });
+
+  it("renders dual-pane desktop sidebar roster with previews, running status, and exposes 4 settings tabs", () => {
+    const { R, W } = loadDesktopUiSandbox();
+    assert.ok(W, "__DSB_WORKSPACE__ should register on window");
+    assert.deepEqual(
+      Array.from(W.SETTINGS_TABS, (t) => t.id),
+      ["server", "models", "memory", "appearance"]
+    );
+    const html = W.buildSidebarRosterHtml({
+      state: {
+        activeBotId: "pc_engineer",
+        botSearch: "",
+        bots: [
+          { id: "pc_engineer", name: "司工", color: "#0A84FF", shape: "square", description: "主控" },
+          { id: "pc_companion", name: "云汐", color: "#2EC4B6", shape: "flower", description: "陪伴" },
+        ],
+        streamsByBot: { pc_companion: { tool: "read_file", tool_args: { path: "app.js" } } },
+        sendingByBot: {},
+      },
+      getRoomMessages: (bid) =>
+        bid === "pc_engineer"
+          ? [{ id: "m1", kind: "chat", text: "**你好** 世界", time: "13:20" }]
+          : [],
+      friendlyToolLabel: R.friendlyToolLabel,
+      renderBotAvatarSvg: R.renderBotAvatarSvg,
+    });
+    assert.ok(html.includes('data-select-bot="pc_engineer"'));
+    assert.ok(html.includes("dsb-sb-row is-active"));
+    assert.ok(html.includes("你好 世界"));
+    assert.ok(html.includes("dsb-sb-pulse"));
+    assert.ok(html.includes("正在读取文件 · app.js"));
   });
 });

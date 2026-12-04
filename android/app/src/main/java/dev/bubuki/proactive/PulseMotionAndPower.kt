@@ -18,6 +18,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -253,6 +255,107 @@ internal fun SettingsAppearanceSubPage(model: NativePulseModel) {
                 Text("左滑引用、右滑置顶、切换状态时提供物理震动", color = c.muted, fontSize = 11.5.sp)
             }
             Switch(checked = s.haptics, onCheckedChange = { model.updateSettingsField(haptics = it) })
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.surface)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("主页活体互动与衣柜", color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("主页真实 AI 微回应 (0-think)", color = c.ink, fontSize = 14.sp)
+                Text("摸头/戳一戳触发人设短句与聊天留痕（7天防复读）", color = c.muted, fontSize = 11.5.sp)
+            }
+            Switch(checked = s.homeReactEnabled, onCheckedChange = { model.updateSettingsField(homeReactEnabled = it) })
+        }
+        if (s.homeReactEnabled) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("worker" to "辅助模型（极速省额度）", "main" to "当前主模型").forEach { (modeKey, lbl) ->
+                    val sel = s.homeReactModelMode == modeKey
+                    Text(
+                        lbl,
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) c.accent else c.fill)
+                            .iosPressScale(0.95f) { model.updateSettingsField(homeReactModelMode = modeKey) }
+                            .padding(vertical = 8.dp),
+                        color = if (sel) c.userInk else c.ink,
+                        fontSize = 12.sp,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
+        Text("提示：长按主页 Bot 头像即可打开矢量衣柜与查看 ✦ 余额", color = c.muted, fontSize = 11.5.sp)
+    }
+}
+
+@Composable
+internal fun SettingsUpdateSubPage(model: NativePulseModel) {
+    val s = model.ui
+    val c = LocalPulsePalette.current
+    LaunchedEffect(Unit) { if (!s.updateChecked && !s.checkingUpdate) model.checkForUpdates(silent = true) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("版本与软件更新", color = c.ink, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    buildString {
+                        append("当前版本 v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})")
+                        if (s.updateChecked && s.latestReleaseVersion.isNotBlank()) {
+                            append(" · 云端最新 v${s.latestReleaseVersion}")
+                            if (s.expectedApkSize > 0L) append(" (${String.format(java.util.Locale.US, "%.1f", s.expectedApkSize / 1048576.0)} MB)")
+                        } else append(" · 尚未检查云端版本")
+                    },
+                    color = if (s.updateAvailable) c.green else c.muted,
+                    fontSize = 12.sp,
+                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+            Text(
+                if (s.checkingUpdate) "检查中…" else "检查更新",
+                Modifier.clip(RoundedCornerShape(10.dp))
+                    .background(c.fill)
+                    .iosPressScale(0.95f, enabled = !s.checkingUpdate) { model.checkForUpdates(false) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                color = c.ink,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        if (s.latestReleaseNotes.isNotBlank()) {
+            Text(s.latestReleaseNotes, color = c.muted, fontSize = 12.sp, lineHeight = 17.sp)
+        }
+        Box(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (s.updateAvailable) c.green else c.accent)
+                .iosPressScale(0.97f, enabled = !s.downloadingApk) { model.downloadLatestApk() }
+                .padding(vertical = 11.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                when {
+                    s.downloadingApk -> "正在应用内下载更新… ${s.downloadProgress}% (下载完自动安装)"
+                    s.updateAvailable -> "发现新版本 v${s.latestReleaseVersion} · 立即下载安装"
+                    !s.updateChecked -> "点此检查并下载最新客户端 APK"
+                    else -> "重新下载并覆盖安装最新客户端 APK"
+                },
+                color = if (s.updateAvailable) Color.White else c.userInk,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+            )
         }
     }
 }

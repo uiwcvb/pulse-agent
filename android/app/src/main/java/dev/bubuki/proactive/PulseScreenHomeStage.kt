@@ -264,10 +264,10 @@ internal fun NativeHome(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(modifier.background(c.bg)) {
     Column(
-        modifier
-            .background(c.bg)
+        Modifier
+            .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
         // 1. Minimalist Apple Top Bar: Date + Single Settings Icon
@@ -675,7 +675,9 @@ internal fun NativeHome(
                 label = "home_plus_rot"
             )
             Column(
-                Modifier.fillMaxWidth()
+                Modifier.widthIn(max = 580.dp)
+                    .fillMaxWidth()
+                    .align(Alignment.CenterHorizontally)
                     .padding(bottom = 12.dp)
             ) {
                 if (showHomePlusHub) {

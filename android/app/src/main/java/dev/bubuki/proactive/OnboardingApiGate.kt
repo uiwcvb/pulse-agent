@@ -6,7 +6,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,7 +42,16 @@ import org.json.JSONObject
  */
 
 internal fun NativePulseModel.dismissQuickGate() {
-    ui = ui.copy(quickGateDismissed = true)
+    ui = ui.copy(quickGateDismissed = true, forceQuickGate = false)
+}
+
+internal fun NativePulseModel.reopenQuickGate() {
+    ui = ui.copy(
+        quickGateDismissed = false,
+        forceQuickGate = true,
+        activePanel = null,
+        panelStack = emptyList()
+    )
 }
 
 internal fun NativePulseModel.connectServer(
@@ -92,6 +103,7 @@ internal fun NativePulseModel.connectServer(
                 deviceTokenInput = cleanToken,
                 hasApiKey = serverHasAi || ui.hasApiKey,
                 quickGateDismissed = if (serverHasAi) true else ui.quickGateDismissed,
+                forceQuickGate = false,
                 connectionTestOk = true,
                 connectionTestMsg = if (serverHasAi) "服务器已连接，AI 接口已就绪！" else "服务器已连接，请继续配置大模型接口"
             )
@@ -182,6 +194,7 @@ internal fun NativePulseModel.completeQuickApiSetup(
                 defaultModel = resolvedModel,
                 hasApiKey = true,
                 quickGateDismissed = true,
+                forceQuickGate = false,
                 connectionTestOk = true,
                 connectionTestMsg = "连接成功，已启用 $resolvedModel"
             )
@@ -201,28 +214,40 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
     val s = model.ui
     val c = LocalPulsePalette.current
     val scope = rememberCoroutineScope()
-    val needPair = !s.paired
+    val phoneState by RootPhoneHarness.changes.collectAsState()
+    val (permSnapshot, refreshPerms) = rememberLiveDevicePermissions(model, phoneState)
+    val needPair = !s.paired || s.forceQuickGate
     val needAiConfig = s.paired && s.syncLoadedOnce && !s.hasApiKey
-    val visible = (needPair || needAiConfig) && !s.quickGateDismissed && s.activePanel == null
-    var pairModeTab by remember(needPair) { mutableStateOf("key_first") }
-    var selectedPresetId by remember { mutableStateOf("deepseek") }
-    var directWizardOpen by remember { mutableStateOf(false) }
-    var directWizardStartSsh by remember { mutableStateOf(false) }
+    val visible = (((!s.paired || needAiConfig) && !s.quickGateDismissed) || s.forceQuickGate) && s.activePanel == null
+
+    // Step order requested by user: 1. permissions -> 2. api (or pair_existing) -> 3. AI SSH bootstrap
+    var wizardStep by remember(visible, needPair) {
+        mutableStateOf(if (needPair) "permissions" else "api")
+    }
+    var pairModeTab by remember(visible, needPair) { mutableStateOf("key_first") }
+    var selectedPresetId by remember(visible) { mutableStateOf("custom") }
+    var directWizardOpen by remember(visible) { mutableStateOf(false) }
+    var directWizardStartSsh by remember(visible) { mutableStateOf(false) }
     var directVerifying by remember { mutableStateOf(false) }
     var directMsg by remember { mutableStateOf("") }
     var directOk by remember { mutableStateOf<Boolean?>(null) }
 
+    // Direct /models fetch & picker state (no hub required!)
+    var fetchingDirectModels by remember { mutableStateOf(false) }
+    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelSearchQuery by remember { mutableStateOf("") }
+
     var serverUrl by remember(visible) { mutableStateOf(s.serverUrl) }
     var deviceToken by remember(visible) { mutableStateOf(s.deviceTokenInput) }
+    // NEVER bounce empty Base URL back to DeepSeek! Respect user edits/clearing 100%.
     var baseUrl by remember(visible) {
         mutableStateOf(
-            if (s.apiBaseUrl.isBlank() || s.apiBaseUrl == "https://api.openai.com/v1") "https://api.deepseek.com/v1" else s.apiBaseUrl
+            if (s.apiBaseUrl.isBlank() || s.apiBaseUrl == "https://api.openai.com/v1") "" else s.apiBaseUrl
         )
     }
     var apiKey by remember(visible) { mutableStateOf(s.apiKeyInput) }
-    var modelName by remember(visible) {
-        mutableStateOf(s.defaultModel.ifBlank { "deepseek-chat" })
-    }
+    var modelName by remember(visible) { mutableStateOf(s.defaultModel) }
+    var userEditedBaseUrl by remember(visible) { mutableStateOf(false) }
 
     val gateReduceMotion = rememberReducedMotion()
     AnimatedVisibility(
@@ -240,6 +265,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                 onSwitchToPairExisting = {
                     directWizardOpen = false
                     directWizardStartSsh = false
+                    wizardStep = "api"
                     pairModeTab = "pair_existing"
                 },
                 onDismiss = {
@@ -250,560 +276,579 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
             return@AnimatedVisibility
         }
 
+        val currentStepIndex = when {
+            !needPair -> 2
+            wizardStep == "permissions" -> 1
+            else -> 2
+        }
+
         Box(
             Modifier.fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.62f))
-                .padding(horizontal = 20.dp, vertical = 28.dp),
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .padding(horizontal = 16.dp, vertical = 18.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 Modifier.fillMaxWidth()
-                    .widthIn(max = 460.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .widthIn(max = 560.dp)
+                    .heightIn(max = 760.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(c.surface)
-                    .border(0.5.dp, c.line.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .border(0.5.dp, c.line.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Sticky Header
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
-                        Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF2EC4B6).copy(alpha = 0.18f)),
+                        Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF2EC4B6).copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(if (needPair && pairModeTab == "pair_existing") "连" else "AI", color = Color(0xFF2EC4B6), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            when {
+                                wizardStep == "permissions" && needPair -> "1"
+                                pairModeTab == "pair_existing" && needPair -> "连"
+                                else -> "AI"
+                            },
+                            color = Color(0xFF2EC4B6),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
                             when {
-                                needPair && pairModeTab == "key_first" -> "只需 API Key，AI 帮你搭好一切"
-                                needPair -> "连接已有中枢服务器"
+                                needPair && wizardStep == "permissions" -> "第 1 步 · 授予手机核心权限"
+                                needPair && pairModeTab == "pair_existing" -> "连接已有中枢服务器"
+                                needPair -> "第 2 步 · 填 API 并选择模型"
                                 else -> "配置大模型 API 接口"
                             },
                             color = c.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold
                         )
                         Text(
                             when {
-                                needPair && pairModeTab == "key_first" -> "先填 API Key 就能让 AI 引导建好云端大脑 + 24/7 云桌面 + 电脑接入"
-                                needPair -> "支持粘贴 DSCLAW1 配对码，或手动填服务器地址与 Token"
-                                else -> "服务器尚未配置大模型，请填写 OpenAI 兼容接口与密钥"
+                                needPair && wizardStep == "permissions" -> "先放通固定权限，之后 AI 才能提醒、控屏与读验证码"
+                                needPair && pairModeTab == "pair_existing" -> "支持粘贴 DSCLAW1 配对码，或手动填服务器地址与 Token"
+                                needPair -> "填好 API 与模型后，下一步由 AI 通过 SSH 移植到服务器"
+                                else -> "服务器尚未配置大模型，请填写 OpenAI 兼容接口并选择模型"
                             },
-                            color = c.muted, fontSize = 12.sp
+                            color = c.muted, fontSize = 11.5.sp
                         )
                     }
                 }
 
+                // Sticky 3-Step Progress Rail
                 if (needPair) {
                     Row(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(c.fill)
-                            .padding(3.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.fill.copy(alpha = 0.72f))
+                            .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         listOf(
-                            "key_first" to "只有 API Key · AI 帮我搭",
-                            "pair_existing" to "已有中枢去配对"
-                        ).forEach { (tabId, label) ->
-                            val selected = pairModeTab == tabId
+                            Triple("permissions", "1. 核心权限", 1),
+                            Triple("api", "2. API 与模型", 2),
+                            Triple("bootstrap", "3. AI 移植上云", 3)
+                        ).forEach { (stepKey, label, idx) ->
+                            val isActive = (stepKey == "permissions" && currentStepIndex == 1) ||
+                                (stepKey == "api" && currentStepIndex == 2)
+                            val isDone = idx < currentStepIndex || (stepKey == "permissions" && permSnapshot.allEssentialReady)
                             Box(
                                 Modifier.weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) c.surface else Color.Transparent)
-                                    .iosPressScale(0.97f) { pairModeTab = tabId }
-                                    .padding(vertical = 8.dp),
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (isActive) c.surface else Color.Transparent)
+                                    .iosPressScale(0.97f) {
+                                        when (stepKey) {
+                                            "permissions" -> wizardStep = "permissions"
+                                            "api" -> wizardStep = "api"
+                                            "bootstrap" -> {
+                                                if (apiKey.isBlank() || baseUrl.isBlank()) {
+                                                    wizardStep = "api"
+                                                    directOk = false
+                                                    directMsg = "先在第 2 步填入 API Base URL 和 API Key"
+                                                } else {
+                                                    directWizardStartSsh = false
+                                                    directWizardOpen = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 7.dp, horizontal = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    label,
-                                    color = if (selected) c.ink else c.muted,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    if (isDone && !isActive) "✓ ${label.substringAfter(". ")}" else label,
+                                    color = when {
+                                        isActive -> c.ink
+                                        isDone -> c.green
+                                        else -> c.muted
+                                    },
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1
                                 )
                             }
                         }
                     }
                 }
 
-                if (needPair && pairModeTab == "pair_existing") {
-                    PulseInputField(
-                        label = "中枢服务器地址（可直接粘贴 DSCLAW1:... 配对码）",
-                        value = serverUrl,
-                        placeholder = "https://your-domain.example/proactive-agent 或 DSCLAW1:...",
-                        onChange = { raw ->
-                            val parsed = VpsBootstrapEngine.parsePairCode(raw)
-                            if (parsed != null) {
-                                serverUrl = parsed.first
-                                deviceToken = parsed.second
-                                model.updateSettingsField(serverUrl = parsed.first, deviceTokenInput = parsed.second)
-                            } else {
-                                serverUrl = raw
-                                model.updateSettingsField(serverUrl = raw)
-                            }
-                        }
-                    )
-                    PulseInputField(
-                        label = "设备配对码 (Device Token)",
-                        value = deviceToken,
-                        placeholder = "粘贴你的 device-token（或上方粘贴 DSCLAW1:）",
-                        secret = true,
-                        onChange = { raw ->
-                            val parsed = VpsBootstrapEngine.parsePairCode(raw)
-                            if (parsed != null) {
-                                serverUrl = parsed.first
-                                deviceToken = parsed.second
-                                model.updateSettingsField(serverUrl = parsed.first, deviceTokenInput = parsed.second)
-                            } else {
-                                deviceToken = raw
-                                model.updateSettingsField(deviceTokenInput = raw)
-                            }
-                        }
-                    )
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(end = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        VpsBootstrapEngine.PROVIDER_PRESETS.forEach { preset ->
-                            val active = selectedPresetId == preset.id
-                            Box(
-                                Modifier.clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) c.accent.copy(alpha = 0.16f) else c.fill)
-                                    .border(
-                                        0.7.dp,
-                                        if (active) c.accent else Color.Transparent,
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .iosPressScale(0.95f) {
-                                        selectedPresetId = preset.id
-                                        if (preset.baseUrl.isNotBlank()) {
-                                            baseUrl = preset.baseUrl
-                                            modelName = preset.defaultModel
-                                            model.updateSettingsField(apiBaseUrl = preset.baseUrl, defaultModel = preset.defaultModel)
-                                        }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                // Scrollable middle body so bottom primary action CTA is ALWAYS visible on phones & tablets!
+                Column(
+                    Modifier.fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (needPair && wizardStep == "permissions") {
+                        CorePermissionsChecklistCard(
+                            model = model,
+                            snapshot = permSnapshot,
+                            showVirtualDisplayRow = true,
+                            onRefresh = refreshPerms
+                        )
+                    } else {
+                        if (needPair) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(c.fill)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    preset.label,
-                                    color = if (active) c.accent else c.muted,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                    PulseInputField(
-                        label = "API Key",
-                        value = apiKey,
-                        placeholder = "sk-... / AIza...",
-                        secret = true,
-                        onChange = { rawKey ->
-                            apiKey = rawKey
-                            model.updateSettingsField(apiKeyInput = rawKey)
-                            val inferred = VpsBootstrapEngine.inferPresetForKey(rawKey)
-                            if (inferred != null && (selectedPresetId == "deepseek" || selectedPresetId == "custom")) {
-                                selectedPresetId = inferred.id
-                                baseUrl = inferred.baseUrl
-                                modelName = inferred.defaultModel
-                                model.updateSettingsField(apiBaseUrl = inferred.baseUrl, defaultModel = inferred.defaultModel)
-                            }
-                        }
-                    )
-                    PulseInputField(
-                        label = "API Base URL (OpenAI 兼容接口)",
-                        value = baseUrl,
-                        placeholder = "https://api.deepseek.com/v1",
-                        onChange = { baseUrl = it; model.updateSettingsField(apiBaseUrl = it) }
-                    )
-                    PulseInputField(
-                        label = "默认模型名（留空自动获取第一个可用模型）",
-                        value = modelName,
-                        placeholder = "例如 deepseek-chat / gpt-4.1-mini",
-                        onChange = { modelName = it; model.updateSettingsField(defaultModel = it) }
-                    )
-                }
-
-                val statusMsg = if (needPair && pairModeTab == "key_first") directMsg else s.connectionTestMsg
-                val statusOk = if (needPair && pairModeTab == "key_first") directOk else s.connectionTestOk
-                if (statusMsg.isNotBlank()) {
-                    Text(
-                        statusMsg,
-                        color = when (statusOk) {
-                            true -> c.green
-                            false -> Color(0xFFFF453A)
-                            null -> c.accent
-                        },
-                        fontSize = 12.sp
-                    )
-                }
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.fill)
-                            .iosPressScale(0.96f) { model.dismissQuickGate() }
-                            .padding(vertical = 11.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("稍后再填", color = c.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
-                    Box(
-                        Modifier.weight(2f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(c.accent)
-                            .iosPressScale(0.96f, enabled = !directVerifying && !s.testingConnection) {
-                                if (needPair && pairModeTab == "key_first") {
-                                    directVerifying = true
-                                    directOk = null
-                                    directMsg = "正在直连验证 API Key…"
-                                    scope.launch {
-                                        val (ok, resolvedModel, msg) = VpsBootstrapEngine.verifyApiKeyDirect(baseUrl, apiKey, modelName)
-                                        directVerifying = false
-                                        directOk = ok
-                                        directMsg = msg
-                                        if (ok) {
-                                            if (resolvedModel.isNotBlank()) {
-                                                modelName = resolvedModel
-                                            }
-                                            model.updateSettingsField(
-                                                apiBaseUrl = baseUrl.trim(),
-                                                apiKeyInput = apiKey.trim(),
-                                                defaultModel = modelName.trim()
-                                            )
-                                            withContext(Dispatchers.IO) {
-                                                val appCtx = model.activity.applicationContext
-                                                runCatching {
-                                                    SecurePrefs.update(appCtx) { st ->
-                                                        val cfg = st.optJSONObject("config") ?: JSONObject()
-                                                        cfg.put("api_base_url", baseUrl.trim())
-                                                            .put("api_key", apiKey.trim())
-                                                            .put("default_model", modelName.trim())
-                                                        st.put("config", cfg)
-                                                    }
-                                                }
-                                            }
-                                            directWizardStartSsh = false
-                                            directWizardOpen = true
-                                        }
+                                listOf(
+                                    "key_first" to "只有 API Key · AI 帮我搭",
+                                    "pair_existing" to "已有中枢去配对"
+                                ).forEach { (tabId, label) ->
+                                    val selected = pairModeTab == tabId
+                                    Box(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) c.surface else Color.Transparent)
+                                            .iosPressScale(0.97f) { pairModeTab = tabId }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (selected) c.ink else c.muted,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                        )
                                     }
-                                } else if (needPair) {
-                                    model.connectServer(serverUrl, deviceToken)
-                                } else {
-                                    model.completeQuickApiSetup(serverUrl, deviceToken, baseUrl, apiKey, modelName)
                                 }
                             }
-                            .padding(vertical = 11.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (s.testingConnection || directVerifying) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.userInk)
+                        }
+
+                        if (needPair && pairModeTab == "pair_existing") {
+                            PulseInputField(
+                                label = "中枢服务器地址（可直接粘贴 DSCLAW1:... 配对码）",
+                                value = serverUrl,
+                                placeholder = "https://your-domain.example/proactive-agent 或 DSCLAW1:...",
+                                clearable = true,
+                                onChange = { raw ->
+                                    val parsed = VpsBootstrapEngine.parsePairCode(raw)
+                                    if (parsed != null) {
+                                        serverUrl = parsed.first
+                                        deviceToken = parsed.second
+                                        model.updateSettingsField(serverUrl = parsed.first, deviceTokenInput = parsed.second)
+                                    } else {
+                                        serverUrl = raw
+                                        model.updateSettingsField(serverUrl = raw)
+                                    }
+                                }
+                            )
+                            PulseInputField(
+                                label = "设备配对码 (Device Token)",
+                                value = deviceToken,
+                                placeholder = "粘贴你的 device-token（或上方粘贴 DSCLAW1:）",
+                                secret = true,
+                                clearable = true,
+                                onChange = { raw ->
+                                    val parsed = VpsBootstrapEngine.parsePairCode(raw)
+                                    if (parsed != null) {
+                                        serverUrl = parsed.first
+                                        deviceToken = parsed.second
+                                        model.updateSettingsField(serverUrl = parsed.first, deviceTokenInput = parsed.second)
+                                    } else {
+                                        deviceToken = raw
+                                        model.updateSettingsField(deviceTokenInput = raw)
+                                    }
+                                }
+                            )
                         } else {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(end = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                VpsBootstrapEngine.PROVIDER_PRESETS.forEach { preset ->
+                                    val active = selectedPresetId == preset.id
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(10.dp))
+                                            .background(if (active) c.accent.copy(alpha = 0.16f) else c.fill)
+                                            .border(
+                                                0.7.dp,
+                                                if (active) c.accent else Color.Transparent,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .iosPressScale(0.95f) {
+                                                selectedPresetId = preset.id
+                                                fetchedModels = emptyList()
+                                                modelSearchQuery = ""
+                                                if (preset.id == "custom") {
+                                                    userEditedBaseUrl = true
+                                                    baseUrl = ""
+                                                    modelName = ""
+                                                    model.updateSettingsField(apiBaseUrl = "", defaultModel = "")
+                                                } else {
+                                                    userEditedBaseUrl = false
+                                                    baseUrl = preset.baseUrl
+                                                    modelName = preset.defaultModel
+                                                    model.updateSettingsField(apiBaseUrl = preset.baseUrl, defaultModel = preset.defaultModel)
+                                                }
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            preset.label,
+                                            color = if (active) c.accent else c.muted,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+
+                            PulseInputField(
+                                label = "API Base URL（点右侧 × 可彻底清空，绝不弹回）",
+                                value = baseUrl,
+                                placeholder = "例如 https://api.mistral.ai/v1 或 https://api.deepseek.com/v1",
+                                clearable = true,
+                                onChange = { nextUrl ->
+                                    userEditedBaseUrl = true
+                                    selectedPresetId = VpsBootstrapEngine.PROVIDER_PRESETS
+                                        .firstOrNull { it.baseUrl.isNotBlank() && it.baseUrl.equals(nextUrl.trim().trimEnd('/'), ignoreCase = true) }
+                                        ?.id ?: "custom"
+                                    baseUrl = nextUrl
+                                    model.updateSettingsField(apiBaseUrl = nextUrl)
+                                }
+                            )
+
+                            PulseInputField(
+                                label = "API Key",
+                                value = apiKey,
+                                placeholder = "sk-... / 厂商密钥",
+                                secret = true,
+                                clearable = true,
+                                onChange = { rawKey ->
+                                    apiKey = rawKey
+                                    model.updateSettingsField(apiKeyInput = rawKey)
+                                    if (!userEditedBaseUrl && baseUrl.isBlank()) {
+                                        val inferred = VpsBootstrapEngine.inferPresetForKey(rawKey)
+                                        if (inferred != null) {
+                                            selectedPresetId = inferred.id
+                                            baseUrl = inferred.baseUrl
+                                            modelName = inferred.defaultModel
+                                            model.updateSettingsField(apiBaseUrl = inferred.baseUrl, defaultModel = inferred.defaultModel)
+                                        }
+                                    }
+                                }
+                            )
+
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (fetchingDirectModels) c.fill else c.accent.copy(alpha = 0.16f))
+                                    .border(0.6.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                                    .iosPressScale(0.97f, enabled = !fetchingDirectModels) {
+                                        fetchingDirectModels = true
+                                        directOk = null
+                                        directMsg = "正在直连请求 /models 获取可用模型列表…"
+                                        scope.launch {
+                                            val (ids, msg) = VpsBootstrapEngine.fetchModelsDirect(baseUrl, apiKey)
+                                            fetchingDirectModels = false
+                                            fetchedModels = ids
+                                            directOk = ids.isNotEmpty()
+                                            directMsg = msg
+                                            if (ids.isNotEmpty() && modelName.isBlank()) {
+                                                modelName = ids.first()
+                                                model.updateSettingsField(defaultModel = modelName)
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (fetchingDirectModels) {
+                                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp, color = c.accent)
+                                    }
+                                    Text(
+                                        if (fetchingDirectModels) "正在获取模型…" else "获取模型列表 (/models)",
+                                        color = c.accent,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+
+                            PulseInputField(
+                                label = "默认模型名（点击上方按钮自动拉取，或直接手填）",
+                                value = modelName,
+                                placeholder = "例如 deepseek-chat / mistral-large-latest / gpt-4.1-mini",
+                                clearable = true,
+                                onChange = { modelName = it; model.updateSettingsField(defaultModel = it) }
+                            )
+
+                            if (fetchedModels.isNotEmpty()) {
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(c.fill.copy(alpha = 0.55f))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (fetchedModels.size > 6) {
+                                        PulseInputField(
+                                            label = "筛选已拉取的模型（共 ${fetchedModels.size} 个）",
+                                            value = modelSearchQuery,
+                                            placeholder = "输入关键词筛选模型…",
+                                            clearable = true,
+                                            onChange = { modelSearchQuery = it }
+                                        )
+                                    } else {
+                                        Text("点击选择可用模型（${fetchedModels.size} 个）：", color = c.muted, fontSize = 11.5.sp)
+                                    }
+                                    val filteredModels = remember(fetchedModels, modelSearchQuery) {
+                                        val q = modelSearchQuery.trim().lowercase()
+                                        val base = if (q.isEmpty()) fetchedModels else fetchedModels.filter { it.lowercase().contains(q) }
+                                        base.take(24)
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        filteredModels.chunked(2).forEach { pairRow ->
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                pairRow.forEach { mid ->
+                                                    val picked = modelName.trim() == mid
+                                                    Box(
+                                                        Modifier.weight(1f)
+                                                            .clip(RoundedCornerShape(9.dp))
+                                                            .background(if (picked) c.accent else c.surface)
+                                                            .border(
+                                                                0.5.dp,
+                                                                if (picked) c.accent else c.line.copy(alpha = 0.6f),
+                                                                RoundedCornerShape(9.dp)
+                                                            )
+                                                            .iosPressScale(0.96f) {
+                                                                modelName = mid
+                                                                model.updateSettingsField(defaultModel = mid)
+                                                            }
+                                                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                                                    ) {
+                                                        Text(
+                                                            if (picked) "✓ $mid" else mid,
+                                                            color = if (picked) c.userInk else c.ink,
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                                if (pairRow.size == 1) Spacer(Modifier.weight(1f))
+                                            }
+                                        }
+                                        if (filteredModels.isEmpty()) {
+                                            Text("没有匹配「$modelSearchQuery」的模型", color = c.muted, fontSize = 11.5.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val statusMsg = if (needPair && pairModeTab == "key_first") directMsg else s.connectionTestMsg
+                        val statusOk = if (needPair && pairModeTab == "key_first") directOk else s.connectionTestOk
+                        if (statusMsg.isNotBlank()) {
                             Text(
-                                when {
-                                    needPair && pairModeTab == "key_first" -> "验证 Key 并让 AI 帮我搭建"
-                                    needPair -> "保存并连接服务器"
-                                    else -> "保存并完成配置"
+                                statusMsg,
+                                color = when (statusOk) {
+                                    true -> c.green
+                                    false -> Color(0xFFFF453A)
+                                    null -> c.accent
                                 },
-                                color = c.userInk, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold
+                                fontSize = 12.sp
                             )
                         }
                     }
                 }
 
-                if (needPair && pairModeTab == "key_first") {
-                    Text(
-                        "已有 VPS？点此直填 SSH 一键安全部署 →",
-                        color = c.accent,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .iosPressScale(0.96f) {
-                                if (apiKey.isBlank()) {
-                                    directOk = false
-                                    directMsg = "先填入你的 API Key，部署时 AI 会一起自动同步到云端"
-                                } else {
-                                    directWizardStartSsh = true
-                                    directWizardOpen = true
+                // Sticky Bottom Footer CTA (always visible without scrolling!)
+                if (needPair && wizardStep == "permissions") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.fill)
+                                .iosPressScale(0.96f) {
+                                    wizardStep = "api"
+                                    pairModeTab = "pair_existing"
                                 }
-                            }
-                            .padding(vertical = 4.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun ShizukuSettingsCard(model: NativePulseModel) {
-    val c = LocalPulsePalette.current
-    val shizuku = remember(model.activity) { ShizukuController.get(model.activity) }
-    val shizukuState by shizuku.getStateFlow().collectAsState()
-    val phoneState by RootPhoneHarness.changes.collectAsState()
-
-    LaunchedEffect(Unit) {
-        shizuku.refreshState()
-    }
-
-    val isShizukuConnected = (phoneState.privileged || phoneState.root) && phoneState.privilegeMode == "shizuku"
-    val badgeText = when {
-        isShizukuConnected -> "已就绪"
-        shizukuState.granted -> "已授权"
-        shizukuState.binderAlive -> "待授权"
-        shizukuState.installed -> "未启动"
-        else -> "未安装"
-    }
-    val badgeColor = when {
-        isShizukuConnected || shizukuState.granted -> c.green
-        shizukuState.binderAlive -> c.accent
-        else -> c.amber
-    }
-
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("免 Root · Shizuku 无线授权（推荐）", color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    shizukuState.statusText.ifBlank { "通过 Shizuku 无线启动后，关掉 Wi-Fi 切流量也不会掉线" },
-                    color = if (isShizukuConnected || shizukuState.granted) c.green else c.muted,
-                    fontSize = 12.sp
-                )
-            }
-            Text(
-                badgeText,
-                color = badgeColor,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        if (shizukuState.lastError.isNotBlank()) {
-            Text(shizukuState.lastError, color = Color(0xFFFF453A), fontSize = 11.5.sp)
-        }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            when {
-                !shizukuState.installed -> {
-                    Box(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.accent)
-                            .iosPressScale(0.96f) { shizuku.openShizukuDownloadPage(model.activity) }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("下载 / 了解 Shizuku", color = c.userInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Box(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.fill)
-                            .iosPressScale(0.96f) { shizuku.refreshState() }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("刷新检测", color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                !shizukuState.binderAlive -> {
-                    Box(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.accent)
-                            .iosPressScale(0.96f) {
-                                if (!shizuku.openShizukuApp(model.activity)) {
-                                    model.toast("未找到 Shizuku 应用，请检查安装")
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("已有中枢去配对", color = c.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Box(
+                            Modifier.weight(1.7f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.accent)
+                                .iosPressScale(0.96f) {
+                                    wizardStep = "api"
+                                    pairModeTab = "key_first"
                                 }
-                            }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("打开 Shizuku 启动服务", color = c.userInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (permSnapshot.allEssentialReady) "权限已就绪 · 下一步填 API →"
+                                else "下一步 · 填写 API Key →",
+                                color = c.userInk,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
-                    Box(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.fill)
-                            .iosPressScale(0.96f) {
-                                shizuku.refreshState()
-                                if (shizuku.state.binderAlive) model.connectRootVirtualDisplay()
-                                else model.toast("暂未检测到 Shizuku 后台服务，请先在 Shizuku 点启动")
-                            }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("我已启动，刷新", color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                !shizukuState.granted -> {
-                    Box(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.accent)
-                            .iosPressScale(0.96f) { shizuku.requestPermission() }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("一键授权 Shizuku", color = c.userInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Box(
-                        Modifier.weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(c.fill)
-                            .iosPressScale(0.96f) { shizuku.openShizukuApp(model.activity) }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("打开 Shizuku", color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                else -> {
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isShizukuConnected) c.fill else c.accent)
-                            .iosPressScale(0.96f) { model.connectRootVirtualDisplay() }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                         Text(
-                            if (isShizukuConnected) "Shizuku 虚拟屏已连接 · uid ${phoneState.uid}" else "连接 Shizuku 虚拟屏",
-                            color = if (isShizukuConnected) c.green else c.userInk,
+                            "稍后再配置，先看看主界面",
+                            color = c.muted,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .iosPressScale(0.96f) { model.dismissQuickGate() }
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
                         )
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun WirelessAdbSettingsCard(model: NativePulseModel) {
-    val c = LocalPulsePalette.current
-    val scope = rememberCoroutineScope()
-    val adb = remember(model.activity) { WirelessAdbController.get(model.activity) }
-    val adbState by adb.getStateFlow().collectAsState()
-    var pairingCode by remember { mutableStateOf("") }
-    var pairingPort by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-
-    LaunchedEffect(adbState.pairingPort) {
-        if (adbState.pairingPort > 0 && pairingPort.isBlank()) {
-            pairingPort = adbState.pairingPort.toString()
-        }
-    }
-
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("备用免 Root · 内置无线 ADB 虚拟屏 (uid 2000)", color = c.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    adbState.statusText.ifBlank { if (adbState.connected) "无线 ADB 已连接" else "在开发者选项打开「无线调试」并配对本机" },
-                    color = if (adbState.connected) c.green else c.muted,
-                    fontSize = 12.sp
-                )
-            }
-            Text(
-                when {
-                    adbState.connected -> "已连接"
-                    adbState.paired -> "已配对"
-                    adbState.listening -> "搜寻中"
-                    else -> "未配对"
-                },
-                color = if (adbState.connected) c.green else if (adbState.paired) c.accent else c.amber,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        if (adbState.lastError.isNotBlank()) {
-            Text(adbState.lastError, color = Color(0xFFFF453A), fontSize = 11.5.sp)
-        }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier.weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (adbState.listening) c.fill else c.accent)
-                    .iosPressScale(0.96f) {
-                        if (adbState.listening) adb.stopDiscoveryAndCancelNotification()
-                        else adb.startDiscoveryAndShowNotification()
-                    }
-                    .padding(vertical = 9.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (adbState.listening) "停止搜寻配对端口" else "开始无线配对通知",
-                    color = if (adbState.listening) c.ink else c.userInk,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Box(
-                Modifier.weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.fill)
-                    .iosPressScale(0.96f) { model.connectRootVirtualDisplay() }
-                    .padding(vertical = 9.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("连接 ADB 虚拟屏", color = c.ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            }
-        }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-            Box(Modifier.weight(1f)) {
-                PulseInputField(
-                    label = "6 位配对码",
-                    value = pairingCode,
-                    placeholder = "123456",
-                    onChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) }
-                )
-            }
-            Box(Modifier.weight(1f)) {
-                PulseInputField(
-                    label = "配对端口",
-                    value = pairingPort,
-                    placeholder = if (adbState.pairingPort > 0) adbState.pairingPort.toString() else "例如 37123",
-                    onChange = { pairingPort = it.filter { ch -> ch.isDigit() }.take(5) }
-                )
-            }
-            Box(
-                Modifier.clip(RoundedCornerShape(10.dp))
-                    .background(if (busy) c.fill else c.accent)
-                    .iosPressScale(0.96f) {
-                        val port = pairingPort.toIntOrNull() ?: adbState.pairingPort
-                        if (pairingCode.length < 6 || port <= 0) {
-                            model.toast("请输入 6 位配对码与有效端口")
-                            return@iosPressScale
-                        }
-                        busy = true
-                        adb.submitPairingCodeAsync(pairingCode, "127.0.0.1", port) {
-                            scope.launch {
-                                busy = false
-                                if (adb.state.paired) {
-                                    model.toast("无线 ADB 配对成功，正在连接…")
-                                    model.connectRootVirtualDisplay()
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.fill)
+                                .iosPressScale(0.96f) {
+                                    if (needPair) wizardStep = "permissions" else model.dismissQuickGate()
                                 }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(if (needPair) "← 上一步" else "稍后再填", color = c.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Box(
+                            Modifier.weight(2f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.accent)
+                                .iosPressScale(0.96f, enabled = !directVerifying && !s.testingConnection) {
+                                    if (needPair && pairModeTab == "key_first") {
+                                        directVerifying = true
+                                        directOk = null
+                                        directMsg = "正在直连验证 API Key 与模型…"
+                                        scope.launch {
+                                            val (ok, resolvedModel, msg) = VpsBootstrapEngine.verifyApiKeyDirect(baseUrl, apiKey, modelName)
+                                            directVerifying = false
+                                            directOk = ok
+                                            directMsg = msg
+                                            if (ok) {
+                                                if (resolvedModel.isNotBlank() && modelName.isBlank()) {
+                                                    modelName = resolvedModel
+                                                }
+                                                model.updateSettingsField(
+                                                    apiBaseUrl = baseUrl.trim(),
+                                                    apiKeyInput = apiKey.trim(),
+                                                    defaultModel = modelName.trim()
+                                                )
+                                                withContext(Dispatchers.IO) {
+                                                    val appCtx = model.activity.applicationContext
+                                                    runCatching {
+                                                        SecurePrefs.update(appCtx) { st ->
+                                                            val cfg = st.optJSONObject("config") ?: JSONObject()
+                                                            cfg.put("api_base_url", baseUrl.trim())
+                                                                .put("api_key", apiKey.trim())
+                                                                .put("default_model", modelName.trim())
+                                                            st.put("config", cfg)
+                                                        }
+                                                    }
+                                                }
+                                                directWizardStartSsh = false
+                                                directWizardOpen = true
+                                            }
+                                        }
+                                    } else if (needPair) {
+                                        model.connectServer(serverUrl, deviceToken)
+                                    } else {
+                                        model.completeQuickApiSetup(serverUrl, deviceToken, baseUrl, apiKey, modelName)
+                                    }
+                                }
+                                .padding(vertical = 11.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (s.testingConnection || directVerifying) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.userInk)
+                            } else {
+                                Text(
+                                    when {
+                                        needPair && pairModeTab == "key_first" -> "验证 API · 下一步 AI 移植上云 →"
+                                        needPair -> "保存并连接服务器"
+                                        else -> "保存并完成配置"
+                                    },
+                                    color = c.userInk, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(if (busy) "配对中" else "配对", color = c.userInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+                    if (needPair && pairModeTab == "key_first") {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "稍后再填",
+                                color = c.muted,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .iosPressScale(0.96f) { model.dismissQuickGate() }
+                                    .padding(vertical = 2.dp, horizontal = 4.dp)
+                            )
+                            Text(
+                                "已有服务器 SSH？直接打开移植表单 →",
+                                color = c.accent,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .iosPressScale(0.96f) {
+                                        if (apiKey.isBlank() || baseUrl.isBlank()) {
+                                            directOk = false
+                                            directMsg = "先填入 API Base URL 和 API Key，部署时 AI 会一起自动同步到服务器"
+                                        } else {
+                                            directWizardStartSsh = true
+                                            directWizardOpen = true
+                                        }
+                                    }
+                                    .padding(vertical = 2.dp, horizontal = 4.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

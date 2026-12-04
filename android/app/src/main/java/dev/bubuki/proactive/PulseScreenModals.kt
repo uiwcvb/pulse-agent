@@ -45,7 +45,7 @@ import kotlin.math.roundToInt
  * - NativeBotEditorPanel(model: NativePulseModel, modifier: Modifier)
  */
 
-// --- 1. Native Settings Panel (Clean 2-Level Sub-Interface, Zero Emojis) ---
+// --- 1. Native Settings Panel (Responsive Tablet Master-Detail & Clean Mobile 2-Level Navigation) ---
 @Composable
 internal fun NativeSettingsPanel(model: NativePulseModel, modifier: Modifier) {
     val s = model.ui
@@ -53,118 +53,189 @@ internal fun NativeSettingsPanel(model: NativePulseModel, modifier: Modifier) {
     val focus = LocalFocusManager.current
     val phoneState by RootPhoneHarness.changes.collectAsState()
     var subPage by rememberSaveable { mutableStateOf<String?>(null) }
-    androidx.activity.compose.BackHandler(enabled = subPage != null) {
-        focus.clearFocus()
-        subPage = null
-    }
     var modelFilter by remember { mutableStateOf("") }
     var workerModelFilter by remember { mutableStateOf("") }
-    val pageTitle = when (subPage) {
-        "api" -> "模型与接口"
-        "phone" -> "手机虚拟屏"
-        "memory" -> "记忆与缓存"
-        "rhythm" -> "主动任务与通知"
-        "appearance" -> "外观与省电"
-        "update" -> "软件更新"
+
+    fun titleForPage(page: String?): String = when (page) {
+        "server" -> "中枢服务器与配对"
+        "api_main" -> "主模型与多渠道"
+        "api_routing" -> "辅助与备用模型"
+        "permissions" -> "系统权限中心"
+        "phone_display" -> "手机虚拟屏控屏"
+        "rhythm" -> "主动巡检与后台常驻"
+        "memory" -> "上下文与向量记忆"
+        "appearance" -> "外观、互动与省电"
+        "update" -> "软件更新与关于"
         else -> "设置"
     }
+
+    val saveablePages = setOf("api_main", "api_routing", "memory", "rhythm", "appearance")
     val settingsReduce = rememberReducedMotion()
-    val settingsScroll = rememberScrollState()
-    LaunchedEffect(subPage) { settingsScroll.scrollTo(0) }
-    val showSaveBtn = subPage in setOf("api", "memory", "rhythm", "appearance") || s.savingSettings
-    val settingsDivAlpha by animateFloatAsState(
-        targetValue = if (settingsScroll.value > 6) 0.65f else 0f,
-        animationSpec = if (settingsReduce) snap() else tween(160),
-        label = "settings_hdr_div"
-    )
-    Column(modifier.background(c.bg)) {
-        Surface(color = c.surface.copy(alpha = 0.96f), tonalElevation = 0.dp) {
-            Column {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+
+    @Composable
+    fun RenderSubPageContent(page: String) {
+        when (page) {
+            "server" -> SettingsServerSubPage(model)
+            "api_main" -> SettingsApiMainSubPage(
+                model = model,
+                modelFilter = modelFilter,
+                onModelFilterChange = { modelFilter = it },
+            )
+            "api_routing" -> SettingsApiRoutingSubPage(
+                model = model,
+                modelFilter = modelFilter,
+                workerModelFilter = workerModelFilter,
+                onWorkerModelFilterChange = { workerModelFilter = it },
+            )
+            "permissions" -> SettingsPermissionsSubPage(model, phoneState)
+            "phone_display" -> SettingsPhoneDisplaySubPage(model, phoneState)
+            "rhythm" -> SettingsRhythmSubPage(model, phoneState)
+            "memory" -> SettingsMemorySubPage(model)
+            "appearance" -> SettingsAppearanceSubPage(model)
+            "update" -> SettingsUpdateSubPage(model)
+        }
+    }
+
+    BoxWithConstraints(modifier.background(c.bg)) {
+        val isMasterDetail = maxWidth >= 680.dp
+        val activeDetailPage = if (isMasterDetail) (subPage ?: "server") else subPage
+        androidx.activity.compose.BackHandler(enabled = !isMasterDetail && subPage != null) {
+            focus.clearFocus()
+            subPage = null
+        }
+
+        val showSaveBtn = (activeDetailPage in saveablePages) || s.savingSettings
+        val headerTitle = if (isMasterDetail) "设置 · ${titleForPage(activeDetailPage)}" else titleForPage(subPage)
+
+        Column(Modifier.fillMaxSize()) {
+            Surface(color = c.surface.copy(alpha = 0.96f), tonalElevation = 0.dp) {
+                Column {
                     Row(
-                        Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
-                            .iosPressScale(0.95f) {
-                                focus.clearFocus()
-                                if (subPage != null) subPage = null else model.closePanel()
-                            }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PulseIcon("back", c.accent, Modifier.size(21.dp))
-                        Text(if (subPage != null) "设置" else "返回", color = c.accent, fontSize = 16.sp)
-                    }
-                    AnimatedContent(
-                        targetState = pageTitle,
-                        modifier = Modifier.weight(1f),
-                        transitionSpec = {
-                            if (settingsReduce) fadeIn(tween(110)) togetherWith fadeOut(tween(90))
-                            else fadeIn(tween(150)) togetherWith fadeOut(tween(100))
-                        },
-                        label = "settings_title"
-                    ) { titleText ->
-                        Text(
-                            titleText,
-                            Modifier.fillMaxWidth(),
-                            color = c.ink,
-                            fontSize = 17.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    Box(Modifier.widthIn(min = 58.dp), contentAlignment = Alignment.CenterEnd) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showSaveBtn,
-                            enter = fadeIn(tween(150)),
-                            exit = fadeOut(tween(110))
+                        Row(
+                            Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                .iosPressScale(0.95f) {
+                                    focus.clearFocus()
+                                    if (!isMasterDetail && subPage != null) subPage = null else model.closePanel()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(14.dp))
-                                    .background(c.accent)
-                                    .iosPressScale(0.95f, enabled = !s.savingSettings) { focus.clearFocus(); model.saveSettings() }
-                                    .padding(horizontal = 14.dp, vertical = 7.dp),
-                                contentAlignment = Alignment.Center
+                            PulseIcon("back", c.accent, Modifier.size(21.dp))
+                            Text(
+                                if (!isMasterDetail && subPage != null) "设置" else "返回",
+                                color = c.accent,
+                                fontSize = 16.sp
+                            )
+                        }
+                        AnimatedContent(
+                            targetState = headerTitle,
+                            modifier = Modifier.weight(1f),
+                            transitionSpec = {
+                                if (settingsReduce) fadeIn(tween(110)) togetherWith fadeOut(tween(90))
+                                else fadeIn(tween(150)) togetherWith fadeOut(tween(100))
+                            },
+                            label = "settings_title"
+                        ) { titleText ->
+                            Text(
+                                titleText,
+                                Modifier.fillMaxWidth(),
+                                color = c.ink,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(Modifier.widthIn(min = 62.dp), contentAlignment = Alignment.CenterEnd) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showSaveBtn,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(110))
                             ) {
-                                Text(
-                                    if (s.savingSettings) "同步中…" else "保存",
-                                    color = c.userInk,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold)
+                                Box(
+                                    Modifier.heightIn(min = 38.dp).clip(RoundedCornerShape(14.dp))
+                                        .background(c.accent)
+                                        .iosPressScale(0.95f, enabled = !s.savingSettings) { focus.clearFocus(); model.saveSettings() }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (s.savingSettings) "同步中…" else "保存",
+                                        color = c.userInk,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
+                    HorizontalDivider(color = c.line.copy(alpha = 0.55f), thickness = 0.5.dp)
                 }
-                HorizontalDivider(color = c.line.copy(alpha = settingsDivAlpha), thickness = 0.5.dp)
             }
-        }
-        AnimatedContent(
-            targetState = subPage,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = { appSubPageTransitionSpec(goingDeeper = targetState != null, reduceMotion = settingsReduce) },
-            label = "settings_subpage"
-        ) { page ->
-            Column(
-                Modifier.fillMaxSize().verticalScroll(settingsScroll).padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                when (page) {
-                    null -> SettingsRootCategoriesPage(model, phoneState) { subPage = it }
-                    "api" -> SettingsApiSubPage(
-                        model = model,
-                        modelFilter = modelFilter,
-                        workerModelFilter = workerModelFilter,
-                        onModelFilterChange = { modelFilter = it },
-                        onWorkerModelFilterChange = { workerModelFilter = it },
-                    )
-                    "phone" -> SettingsPhoneSubPage(model, phoneState)
-                    "memory" -> SettingsMemorySubPage(model)
-                    "rhythm" -> SettingsRhythmSubPage(model, phoneState)
-                    "appearance" -> SettingsAppearanceSubPage(model)
-                    "update" -> SettingsUpdateSubPage(model)
+
+            if (isMasterDetail) {
+                val leftScroll = rememberScrollState()
+                val rightScroll = rememberScrollState()
+                LaunchedEffect(activeDetailPage) { rightScroll.scrollTo(0) }
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.width(296.dp)
+                            .fillMaxHeight()
+                            .verticalScroll(leftScroll)
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        SettingsRootCategoriesPage(
+                            model = model,
+                            phoneState = phoneState,
+                            selectedPage = activeDetailPage,
+                            onOpenSubPage = { subPage = it }
+                        )
+                        Spacer(Modifier.height(24.dp))
+                    }
+                    Box(Modifier.width(0.5.dp).fillMaxHeight().background(c.line))
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Column(
+                            Modifier.widthIn(max = 680.dp)
+                                .fillMaxWidth()
+                                .fillMaxHeight()
+                                .verticalScroll(rightScroll)
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            RenderSubPageContent(activeDetailPage ?: "server")
+                            Spacer(Modifier.height(28.dp))
+                        }
+                    }
                 }
-                Spacer(Modifier.height(28.dp))
+            } else {
+                val settingsScroll = rememberScrollState()
+                LaunchedEffect(subPage) { settingsScroll.scrollTo(0) }
+                AnimatedContent(
+                    targetState = subPage,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = { appSubPageTransitionSpec(goingDeeper = targetState != null, reduceMotion = settingsReduce) },
+                    label = "settings_subpage"
+                ) { page ->
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(settingsScroll).padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        if (page == null) {
+                            SettingsRootCategoriesPage(model, phoneState, null) { subPage = it }
+                        } else {
+                            RenderSubPageContent(page)
+                        }
+                        Spacer(Modifier.height(28.dp))
+                    }
+                }
             }
         }
     }
