@@ -1,15 +1,15 @@
 {
-  "version": "4.0.62",
-  "version_name": "4.0.62",
-  "versionName": "4.0.62",
-  "tag_name": "v4.0.62",
-  "version_code": 150,
-  "versionCode": 150,
-  "build": 150,
-  "published_at": "2026-12-04T14:15:00+08:00",
-  "apk_size": 34252318,
-  "sha256": "030551a06c02da4e1411c47f9495f14088b13f5dddda48261fa5f0305f632c85",
+  "version": "4.0.63",
+  "version_name": "4.0.63",
+  "versionName": "4.0.63",
+  "tag_name": "v4.0.63",
+  "version_code": 151,
+  "versionCode": 151,
+  "build": 151,
+  "published_at": "2026-12-05T16:58:00+08:00",
+  "apk_size": 34181298,
+  "sha256": "84ffb81a30a7a38ec81e9bcb3425a95cf80eb30b64cddf2b82915b29573a947d",
   "download_url": "/proactive-agent/download/proactive-agent.apk",
-  "notes": "v4.0.62 (Build 150): 1) 平板/大屏端全新适配（横屏双栏固定侧边栏+居中对话流、设置 Master-Detail 双栏、竖屏居中单栏）；2) 新手引导三步重构（先授本机固定核心权限 -> 填 API 与直连 /models 获取并选模型，彻底修复清空 Base URL 回弹 DeepSeek 问题 -> AI 自举通过 SSH 移植上云）；3) 设置页重分类与二级菜单重构（5大分组、9个聚焦二级子页，消除重复项）；4) DeepSeek 桌面端升级双栏工作台（可折叠 268px 助手列表侧栏 + 4 标签页全局系统设置与直连 /models 选模型）。",
-  "body": "v4.0.62 (Build 150): 1) 平板/大屏端全新适配（横屏双栏固定侧边栏+居中对话流、设置 Master-Detail 双栏、竖屏居中单栏）；2) 新手引导三步重构（先授本机固定核心权限 -> 填 API 与直连 /models 获取并选模型，彻底修复清空 Base URL 回弹 DeepSeek 问题 -> AI 自举通过 SSH 移植上云）；3) 设置页重分类与二级菜单重构（5大分组、9个聚焦二级子页，消除重复项）；4) DeepSeek 桌面端升级双栏工作台（可折叠 268px 助手列表侧栏 + 4 标签页全局系统设置与直连 /models 选模型）。"
+  "notes": "v4.0.63 (Build 151): 1) 彻底砍掉割裂假聊天页与死板硬编码装机脚本，填好 API Key 后直接进入主聊天界面 NativeChat（直连自举模式），支持直接把任意格式 SSH 发给 AI；2) 赋予默认助手 5 个高自由度原子工具（ssh_connect 含 keyboard-interactive/KeepAlive、ssh_exec 含非 root sudo -S 与实时流式输出、ssh_upload_text、http_probe、complete_hub_pairing），由 AI 现场探测环境、自主选择方案并遇错自修、验通后无缝热切正式云端主服务；3) 修复重启丢失本地 API Key、未配对打开设置误弹 Server URL 无效提示、以及 Mistral 结构化 thinking 块原始 JSON 泄漏；4) DeepSeek 桌面端补齐定时日程、24/7 云电脑实时视图与未配对引导横幅。",
+  "body": "v4.0.63 (Build 151): 1) 彻底砍掉割裂假聊天页与死板硬编码装机脚本，填好 API Key 后直接进入主聊天界面 NativeChat（直连自举模式），支持直接把任意格式 SSH 发给 AI；2) 赋予默认助手 5 个高自由度原子工具（ssh_connect 含 keyboard-interactive/KeepAlive、ssh_exec 含非 root sudo -S 与实时流式输出、ssh_upload_text、http_probe、complete_hub_pairing），由 AI 现场探测环境、自主选择方案并遇错自修、验通后无缝热切正式云端主服务；3) 修复重启丢失本地 API Key、未配对打开设置误弹 Server URL 无效提示、以及 Mistral 结构化 thinking 块原始 JSON 泄漏；4) DeepSeek 桌面端补齐定时日程、24/7 云电脑实时视图与未配对引导横幅。"
 }

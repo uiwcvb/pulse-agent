@@ -577,6 +577,47 @@ export async function handleLocalRequest(localPath, method = "GET", body = null)
     return { ok: true, config: saved };
   }
 
+  if (clean === "/local/workspace") {
+    const op = String(body?.op || "schedules_get").trim();
+    try {
+      if (op === "schedules_get") {
+        const res = await cloudFetch("/api/schedules", "GET", null, 15000);
+        return { ok: true, data: res };
+      }
+      if (op === "schedules_create") {
+        const res = await cloudFetch("/api/schedules", "POST", body?.payload || {}, 15000);
+        return { ok: res?.ok !== false, data: res, error: res?.error || "" };
+      }
+      if (op === "schedules_toggle") {
+        const id = encodeURIComponent(String(body?.id || ""));
+        const res = await cloudFetch(`/api/schedules/${id}`, "PATCH", { enabled: Boolean(body?.enabled) }, 15000);
+        return { ok: res?.ok !== false, data: res, error: res?.error || "" };
+      }
+      if (op === "schedules_delete") {
+        const id = encodeURIComponent(String(body?.id || ""));
+        const res = await cloudFetch(`/api/schedules/${id}`, "DELETE", null, 15000);
+        return { ok: res?.ok !== false, data: res, error: res?.error || "" };
+      }
+      if (op === "computer_status") {
+        const res = await cloudFetch("/api/computer/status", "GET", null, 15000);
+        return { ok: true, data: res };
+      }
+      if (op === "computer_screen") {
+        const res = await cloudFetch("/api/computer/screenshot", "GET", null, 20000);
+        return { ok: res?.ok !== false, data: res, error: res?.error || "" };
+      }
+      if (op === "computer_bash") {
+        const cmd = String(body?.command || "").trim();
+        if (!cmd) return { ok: false, error: "命令不能为空" };
+        const res = await cloudFetch("/api/computer/bash", "POST", { command: cmd, timeout: 30 }, 35000);
+        return { ok: res?.ok !== false, data: res, error: res?.error || "" };
+      }
+      return { ok: false, error: `未知 workspace 操作: ${op}` };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e) };
+    }
+  }
+
   if (clean === "/local/reconnect") {
     const seq = triggerInstantReconnect("ui_manual_reconnect");
     if (!runtimeState.bridgeRunning) {

@@ -11,8 +11,8 @@ android {
         applicationId 'dev.bubuki.proactive'
         minSdk 31
         targetSdk 35
-        versionCode 150
-        versionName '4.0.62'
+        versionCode 151
+        versionName '4.0.63'
         // Never bake any live device-token or private credentials into APK artifacts.
         buildConfigField 'String', 'DEFAULT_DEVICE_TOKEN', '""'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'

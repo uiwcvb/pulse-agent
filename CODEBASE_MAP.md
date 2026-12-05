@@ -311,8 +311,8 @@ proactive-personal-agent/
 - `android/app/src/main/java/dev/bubuki/proactive/OnboardingPermissionsStep.kt` — Shared live device-permissions snapshot & one-tap checklist card reused by onboarding Step 1 and Settings Permissions Center
 - `android/app/src/main/java/dev/bubuki/proactive/PhonePrivilegeCards.kt` — Non-root Shizuku & built-in Wireless ADB virtual display authorization cards
 - `android/app/src/main/java/dev/bubuki/proactive/PulseTabletLayout.kt` — Tablet split-view sidebar (`TabletSidebarPane`) and wide-screen empty chat placeholder
-- `android/app/src/main/java/dev/bubuki/proactive/OnboardingBootstrapSheet.kt` — Local direct-LLM setup wizard & secure SSH VPS + Cloud Desktop deploy sheet
-- `android/app/src/main/java/dev/bubuki/proactive/VpsBootstrapEngine.kt` — Direct OpenAI-compatible bootstrap chat, pair-code parser & JSch SSH VPS/cloud-desktop provisioner
+- `android/app/src/main/java/dev/bubuki/proactive/LocalBootstrapAgent.kt` — Direct-API Agentic self-bootstrap loop integrated into main `NativeChat` (SSE streaming, OpenAI tool calling for SSH/HTTP/pairing, seamless hot-switch to live cloud hub)
+- `android/app/src/main/java/dev/bubuki/proactive/VpsBootstrapEngine.kt` — Direct OpenAI-compatible API helpers, persistent JSch `SshSessionController` (`UIKeyboardInteractive`, KeepAlive, `sudo -S`, streaming stdout/stderr, Base64 file upload), and phone-side HTTP probe
 - `android/app/src/main/java/dev/bubuki/proactive/PulseAppleDesign.kt` — Apple HIG spring specs & press feedback modifiers
 - `android/app/src/main/java/dev/bubuki/proactive/PulseMotionAndPower.kt` — Lifecycle/battery-aware animation gating
 - `android/app/src/main/java/dev/bubuki/proactive/PhoneKeepAwakeOverlay.kt` — 1x1 transparent non-touchable `FLAG_KEEP_SCREEN_ON` overlay + CPU wake lock preventing mid-task screen-off during phone control

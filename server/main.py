@@ -312,7 +312,7 @@ def create_app(data_dir=None, scheduler=True):
         return {
             'status': 'ok',
             'service': 'proactive-agent',
-            'version': '4.0.62',
+            'version': '4.0.63',
             'brain_engine': brain.dsh_adapter.active_engine_label() if hasattr(brain, 'dsh_adapter') else 'legacy',
             'dsh_sidecar': dsh_st,
         }

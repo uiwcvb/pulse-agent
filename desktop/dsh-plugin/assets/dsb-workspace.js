@@ -100,12 +100,16 @@
         ico("search", 13) +
         '<input id="dsb-sb-search-inp" class="dsb-sb-search-inp" type="text" placeholder="搜索助手…" autocomplete="off"/>' +
       "</div>" +
+      '<button type="button" class="dsb-sb-setup-banner" id="dsb-sb-setup-banner" data-sb-act="settings" style="display:none;">' +
+        '<span class="dsb-sb-setup-dot"></span>' +
+        '<span>未连接中枢 · 点此粘贴配对码或配置模型</span>' +
+      "</button>" +
       '<div class="dsb-sb-list" id="dsb-sb-list" role="list"></div>' +
       '<div class="dsb-sb-dock">' +
         '<button type="button" class="dsb-sb-dock-btn" data-sb-act="vault" title="向量与记忆金库">' + ico("vault", 14) + "<span>记忆</span></button>" +
-        '<button type="button" class="dsb-sb-dock-btn" data-sb-act="files" title="跨端共享文件">' + ico("file", 14) + "<span>文件</span></button>" +
+        '<button type="button" class="dsb-sb-dock-btn" data-sb-act="schedules" title="定时与日程管理">' + ico("clock", 14) + "<span>日程</span></button>" +
+        '<button type="button" class="dsb-sb-dock-btn" data-sb-act="cloud" title="24/7 云电脑实时视图">' + ico("screen", 14) + "<span>云电脑</span></button>" +
         '<button type="button" class="dsb-sb-dock-btn" data-sb-act="settings" title="全局系统设置">' + ico("sliders", 14) + "<span>设置</span></button>" +
-        '<button type="button" class="dsb-sb-dock-btn" data-sb-act="theme" title="切换深浅主题">' + ico("moon", 14) + "<span>主题</span></button>" +
       "</div>";
     pane.insertBefore(aside, pane.firstChild);
 
@@ -130,9 +134,13 @@
     var connSub = pane.querySelector("#dsb-sb-conn-sub");
     if (connSub) {
       connSub.textContent = !st.vpsOnline
-        ? "中枢离线 · 点击重连"
+        ? "中枢离线 · 点击配置"
         : ("在线" + (st.rttMs > 0 ? (" · " + st.rttMs + "ms") : "") + (st.phoneOnline ? " · 手机已连" : ""));
       connSub.classList.toggle("is-offline", !st.vpsOnline);
+    }
+    var banner = pane.querySelector("#dsb-sb-setup-banner");
+    if (banner) {
+      banner.style.display = st.vpsOnline ? "none" : "flex";
     }
   }
 
@@ -402,6 +410,165 @@
     });
   }
 
+  function openSchedulesSheet(ctx) {
+    if (typeof document === "undefined") return;
+    var old = document.getElementById("dsb-schedules-dialog");
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var dlg = document.createElement("dialog");
+    dlg.id = "dsb-schedules-dialog";
+    dlg.className = "dsb-settings-dlg";
+    var state = { loading: true, items: [], msg: "" };
+
+    function render() {
+      var listHtml = state.loading
+        ? '<div class="dsb-stk-empty"><span class="dsb-mini-spin"></span><span>正在读取云端定时与日程…</span></div>'
+        : (!state.items.length
+          ? '<div class="dsb-set-card"><div class="dsb-muted">当前暂无定时任务，可以在下方直接创建一条提醒或巡检例程。</div></div>'
+          : state.items.map(function (it) {
+              var id = esc(it.id || it.job_id || "");
+              var enabled = it.enabled !== false;
+              var title = esc(it.title || it.label || it.prompt || "未命名日程");
+              var expr = esc(it.cron || it.run_at || it.schedule || it.kind || "");
+              return '<div class="dsb-set-card" style="gap:6px;">' +
+                '<div class="dsb-set-kv"><strong style="color:var(--dsb-ink);">' + title + '</strong><span style="color:' + (enabled ? "var(--dsb-ok)" : "var(--dsb-muted)") + ';">' + (enabled ? "启用中" : "已暂停") + "</span></div>" +
+                (expr ? '<div class="dsb-muted" style="font-size:12px;">' + expr + "</div>" : "") +
+                '<div class="dsb-set-actions">' +
+                  '<button type="button" class="dsb-btn-ghost" data-sch-toggle="' + id + '" data-sch-next="' + (enabled ? "0" : "1") + '">' + (enabled ? "暂停" : "启用") + "</button>" +
+                  '<button type="button" class="dsb-btn-ghost" data-sch-del="' + id + '">删除</button>' +
+                "</div></div>";
+            }).join(""));
+      dlg.innerHTML =
+        '<div class="dsb-set-shell-col">' +
+          '<div class="dsb-set-head"><h3>定时与日程</h3><button type="button" class="dsb-icon-btn" data-sch-close="1" aria-label="关闭">' + ico("close", 15) + "</button></div>" +
+          '<div class="dsb-set-content" style="padding:16px;">' +
+            listHtml +
+            '<div class="dsb-set-card">' +
+              '<div class="dsb-set-card-title">新建定时提醒</div>' +
+              '<input id="dsb-sch-title" class="dsb-inp" placeholder="提醒内容，例如：每天早 9 点汇总今日待办"/>' +
+              '<input id="dsb-sch-cron" class="dsb-inp" placeholder="Cron 或时间，例如：0 9 * * * 或 30m"/>' +
+              '<div class="dsb-set-actions"><button type="button" class="dsb-btn-pri" data-sch-create="1">创建日程</button><button type="button" class="dsb-btn-ghost" data-sch-refresh="1">刷新</button></div>' +
+              (state.msg ? '<div class="dsb-set-msg">' + esc(state.msg) + "</div>" : "") +
+            "</div>" +
+          "</div>" +
+        "</div>";
+    }
+
+    function load() {
+      state.loading = true;
+      render();
+      ctx.apiCall("/local/workspace", "POST", { op: "schedules_get" }).then(function (r) {
+        state.loading = false;
+        var d = (r && r.data) || {};
+        state.items = Array.isArray(d.schedules) ? d.schedules : (Array.isArray(d.jobs) ? d.jobs : (Array.isArray(d.items) ? d.items : []));
+        if (!r || !r.ok) state.msg = (r && r.error) || "读取日程失败（请先连接中枢）";
+        render();
+      });
+    }
+
+    dlg.addEventListener("click", function (ev) {
+      var t = ev.target;
+      if (t === dlg || t.closest("[data-sch-close]")) { dlg.close(); return; }
+      if (t.closest("[data-sch-refresh]")) { load(); return; }
+      var tog = t.closest("[data-sch-toggle]");
+      if (tog) {
+        ctx.apiCall("/local/workspace", "POST", { op: "schedules_toggle", id: tog.getAttribute("data-sch-toggle"), enabled: tog.getAttribute("data-sch-next") === "1" }).then(function () { load(); });
+        return;
+      }
+      var del = t.closest("[data-sch-del]");
+      if (del) {
+        ctx.apiCall("/local/workspace", "POST", { op: "schedules_delete", id: del.getAttribute("data-sch-del") }).then(function () { load(); });
+        return;
+      }
+      if (t.closest("[data-sch-create]")) {
+        var title = (dlg.querySelector("#dsb-sch-title") || {}).value || "";
+        var cron = (dlg.querySelector("#dsb-sch-cron") || {}).value || "";
+        if (!title.trim()) { state.msg = "请先填写提醒内容"; render(); return; }
+        ctx.apiCall("/local/workspace", "POST", { op: "schedules_create", payload: { title: title.trim(), prompt: title.trim(), cron: cron.trim() || "0 9 * * *", bot_id: ctx.state.activeBotId || "companion" } }).then(function (r) {
+          state.msg = (r && r.ok) ? "已创建定时日程！" : ((r && r.error) || "创建失败");
+          load();
+        });
+      }
+    });
+    dlg.addEventListener("close", function () { if (dlg.parentNode) dlg.parentNode.removeChild(dlg); });
+    (document.getElementById("dsb-split-pane") || document.body).appendChild(dlg);
+    if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
+    load();
+  }
+
+  function openCloudDesktopSheet(ctx) {
+    if (typeof document === "undefined") return;
+    var old = document.getElementById("dsb-cloud-dialog");
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var dlg = document.createElement("dialog");
+    dlg.id = "dsb-cloud-dialog";
+    dlg.className = "dsb-settings-dlg";
+    var state = { loading: true, status: null, imgSrc: "", cmdOut: "", msg: "" };
+
+    function render() {
+      var stObj = state.status || {};
+      var online = Boolean(stObj.ok || stObj.ready || stObj.status === "ready");
+      dlg.innerHTML =
+        '<div class="dsb-set-shell-col">' +
+          '<div class="dsb-set-head"><h3>24/7 云端电脑</h3><button type="button" class="dsb-icon-btn" data-cd-close="1" aria-label="关闭">' + ico("close", 15) + "</button></div>" +
+          '<div class="dsb-set-content" style="padding:16px;">' +
+            '<div class="dsb-set-card">' +
+              '<div class="dsb-set-kv"><span>云端桌面状态</span><strong style="color:' + (online ? "var(--dsb-ok)" : "var(--dsb-muted)") + ';">' + (state.loading ? "探测中…" : (online ? "在线就绪" : "未连接或未部署")) + "</strong></div>" +
+              (state.imgSrc ? '<img src="' + state.imgSrc + '" alt="云电脑实时画面" style="width:100%;border-radius:10px;border:1px solid var(--dsb-line);background:#000;"/>' : '<div class="dsb-muted" style="font-size:12px;">点击下方「刷新画面」查看云电脑实时桌面截图。</div>') +
+              '<div class="dsb-set-actions"><button type="button" class="dsb-btn-pri" data-cd-refresh="1">刷新画面</button></div>' +
+            "</div>" +
+            '<div class="dsb-set-card">' +
+              '<div class="dsb-set-card-title">快捷云端终端</div>' +
+              '<input id="dsb-cd-cmd" class="dsb-inp" placeholder="输入在云电脑中执行的命令，例如：uname -a && ls -la"/>' +
+              '<div class="dsb-set-actions"><button type="button" class="dsb-btn-ghost" data-cd-run="1">执行命令</button></div>' +
+              (state.cmdOut ? '<pre style="margin:0;padding:10px;border-radius:8px;background:var(--dsb-fill);font-size:11.5px;overflow:auto;max-height:180px;">' + esc(state.cmdOut) + "</pre>" : "") +
+              (state.msg ? '<div class="dsb-set-msg">' + esc(state.msg) + "</div>" : "") +
+            "</div>" +
+          "</div>" +
+        "</div>";
+    }
+
+    function refreshAll() {
+      state.loading = true;
+      state.msg = "";
+      render();
+      ctx.apiCall("/local/workspace", "POST", { op: "computer_status" }).then(function (r) {
+        state.loading = false;
+        state.status = (r && r.data) || {};
+        if (!r || !r.ok) state.msg = (r && r.error) || "获取云电脑状态失败";
+        render();
+        return ctx.apiCall("/local/workspace", "POST", { op: "computer_screen" });
+      }).then(function (sr) {
+        var b64 = sr && sr.data && (sr.data.image_base64 || sr.data.screenshot_base64 || sr.data.image || sr.data.data);
+        if (b64) {
+          state.imgSrc = String(b64).indexOf("data:image") === 0 ? String(b64) : ("data:image/png;base64," + b64);
+          render();
+        }
+      });
+    }
+
+    dlg.addEventListener("click", function (ev) {
+      var t = ev.target;
+      if (t === dlg || t.closest("[data-cd-close]")) { dlg.close(); return; }
+      if (t.closest("[data-cd-refresh]")) { refreshAll(); return; }
+      if (t.closest("[data-cd-run]")) {
+        var cmd = (dlg.querySelector("#dsb-cd-cmd") || {}).value || "";
+        if (!cmd.trim()) return;
+        state.msg = "正在云电脑执行命令…";
+        render();
+        ctx.apiCall("/local/workspace", "POST", { op: "computer_bash", command: cmd.trim() }).then(function (r) {
+          var d = (r && r.data) || {};
+          state.cmdOut = String(d.output || d.stdout || d.stderr || JSON.stringify(d, null, 2));
+          state.msg = (r && r.ok) ? "执行完成" : ((r && r.error) || "执行失败");
+          render();
+        });
+      }
+    });
+    dlg.addEventListener("close", function () { if (dlg.parentNode) dlg.parentNode.removeChild(dlg); });
+    (document.getElementById("dsb-split-pane") || document.body).appendChild(dlg);
+    if (typeof dlg.showModal === "function") dlg.showModal(); else dlg.setAttribute("open", "");
+    refreshAll();
+  }
+
   function handleWorkspaceClick(ctx, target) {
     if (!target || !target.closest) return false;
     if (target.closest("[data-toggle-sidebar]")) {
@@ -411,7 +578,7 @@
     }
     if (target.closest("#dsb-sb-status-btn")) {
       if (!ctx.state.vpsOnline) {
-        ctx.apiCall("/local/reconnect", "POST", {}).then(function () { ctx.showToast("正在重连云端中枢…"); });
+        openSettingsSheet(ctx, "server");
       } else {
         openSettingsSheet(ctx, "server");
       }
@@ -422,6 +589,8 @@
       var act = sbAct.getAttribute("data-sb-act");
       if (act === "vault") ctx.openVaultSheet("", "notes");
       else if (act === "files") ctx.openVaultSheet("", "files");
+      else if (act === "schedules") openSchedulesSheet(ctx);
+      else if (act === "cloud") openCloudDesktopSheet(ctx);
       else if (act === "settings") openSettingsSheet(ctx, "server");
       else if (act === "theme") ctx.toggleTheme();
       return true;
@@ -439,6 +608,8 @@
     ensureSidebarMounted: ensureSidebarMounted,
     syncSidebar: syncSidebar,
     openSettingsSheet: openSettingsSheet,
+    openSchedulesSheet: openSchedulesSheet,
+    openCloudDesktopSheet: openCloudDesktopSheet,
     handleWorkspaceClick: handleWorkspaceClick,
   };
 })();

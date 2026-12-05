@@ -117,6 +117,14 @@ internal fun humanizeToolName(tool: String, args: org.json.JSONObject?): String 
         }
         "web_search" -> "搜索网页「${args?.optString("query").orEmpty().take(24)}」"
         "web_fetch" -> "读取网页 ${args?.optString("url").orEmpty().take(32)}"
+        "ssh_connect" -> "连接 SSH ${args?.optString("host").orEmpty().take(28)}".trim()
+        "ssh_exec" -> {
+            val c = args?.optString("command").orEmpty().lines().firstOrNull()?.trim().orEmpty().take(28)
+            if (c.isNotBlank()) "SSH 执行: $c" else "执行远端命令"
+        }
+        "ssh_upload_text" -> "写入远端文件 ${args?.optString("remote_path").orEmpty().substringAfterLast('/')}"
+        "http_probe" -> "探测服务 ${args?.optString("url").orEmpty().take(30)}"
+        "complete_hub_pairing" -> "自动配对并切入云端中枢"
         "read_file" -> "读取文件 ${args?.optString("path").orEmpty().substringAfterLast('/')}"
         "stage_1_backup" -> "快照备份与全域盘点"
         "stage_2_preclean" -> "预清洗与白名单锁定"

@@ -161,16 +161,22 @@ internal fun NativeChat(
                                 overflow = TextOverflow.Ellipsis,
                                 letterSpacing = (-0.2).sp
                             )
+                            val isLocalDirect = !s.paired && model.canRunLocalBootstrap()
                             val liveHint = when {
                                 isLiveHere -> s.streamTool.takeIf { it.isNotBlank() }?.let { "正在${humanizeToolName(it, null)}…" }
                                     ?: "正在思考…"
+                                isLocalDirect -> "直连自举模式 · 直接发 SSH 给 AI"
                                 !s.online -> "离线"
                                 else -> ""
                             }
                             if (liveHint.isNotEmpty()) {
                                 Text(
                                     liveHint,
-                                    color = if (isLiveHere) c.muted else c.warn,
+                                    color = when {
+                                        isLiveHere -> c.muted
+                                        isLocalDirect -> c.green
+                                        else -> c.warn
+                                    },
                                     fontSize = 11.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis

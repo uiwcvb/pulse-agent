@@ -237,6 +237,8 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
     internal var remoteWorkingBot: String? = null
     internal var remoteWorkingText = ""
     internal var cloudStreamJob: Job? = null
+    internal val localSshSession = SshSessionController()
+    internal var localBootstrapJob: Job? = null
     @Volatile internal var pendingApkInstallPath: String? = null
     @Volatile internal var lastCloudFrameRefreshAtMs: Long = 0L
     internal var effectiveUpdateServerUrl: String? = null
@@ -278,6 +280,7 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
         val cfg = prefs.optJSONObject("config") ?: JSONObject()
         val defModel = cfg.optString("default_model").ifBlank { cfg.optJSONObject("big_brain")?.optString("model").orEmpty().ifBlank { cfg.optJSONObject("small_brain")?.optString("model").orEmpty() } }
         val defUrl = cfg.optString("api_base_url").ifBlank { cfg.optJSONObject("big_brain")?.optString("base_url").orEmpty().ifBlank { "https://api.openai.com/v1" } }
+        val defKey = cfg.optString("api_key").ifBlank { cfg.optJSONObject("big_brain")?.optString("api_key").orEmpty().ifBlank { cfg.optJSONObject("small_brain")?.optString("api_key").orEmpty() } }
         val savedServerUrl = prefs.optString("serverUrl", SecureTransport.DEFAULT_SERVER).trim()
         val savedToken = prefs.optString("deviceToken", SecureTransport.defaultToken()).ifBlank { SecureTransport.defaultToken() }.trim()
         ui = ui.copy(
@@ -287,7 +290,8 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
             activePanel = null,
             dark = dark, paired = savedServerUrl.isNotBlank() && savedToken.isNotBlank(),
             draft = draft(initialBot), attachments = attachments(initialBot), mode = draftMode(initialBot),
-            defaultModel = defModel, apiBaseUrl = defUrl, serverUrl = savedServerUrl, deviceTokenInput = savedToken,
+            defaultModel = defModel, apiBaseUrl = defUrl, apiKeyInput = defKey, hasApiKey = defKey.isNotBlank(),
+            serverUrl = savedServerUrl, deviceTokenInput = savedToken,
             backgroundService = prefs.optBoolean("background", true), appearance = savedAppearance,
             motion = prefs.optBoolean("motion", true) && !animationsOff(activity), haptics = prefs.optBoolean("haptics", true),
             powerSave = prefs.optBoolean("power_save", false)
@@ -454,6 +458,10 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
                 return
             }
         }
+        if (!ui.paired && canRunLocalBootstrap()) {
+            sendLocalBootstrapMessage(targetBotId, clean, clearComposerDraft = false)
+            return
+        }
         if (!ensurePaired()) return
         val replyMsg = if (bypassReplyAndEdit) null else ui.reply
         sendPayload(
@@ -508,6 +516,11 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
     fun sendFromHome(targetBotId: String, rawInput: String, extraAttachments: List<PulseAttachment> = emptyList()) {
         val clean = rawInput.trim().ifEmpty { if (extraAttachments.isNotEmpty()) "请查看这些附件。" else "" }
         if (clean.isEmpty() || ui.uploading) return
+        if (!ui.paired && canRunLocalBootstrap()) {
+            open(targetBotId)
+            sendLocalBootstrapMessage(targetBotId, clean, clearComposerDraft = true)
+            return
+        }
         if (!ensurePaired()) return
         open(targetBotId)
         sendPayload(
@@ -528,6 +541,10 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
         val typedDraft = ui.draft.trim()
         val raw = typedDraft.ifEmpty { if (ui.attachments.isNotEmpty()) "请查看这些附件。" else "" }
         if (raw.isEmpty() || ui.uploading) return
+        if (!ui.paired && canRunLocalBootstrap()) {
+            sendLocalBootstrapMessage(ui.botId, raw, clearComposerDraft = true)
+            return
+        }
         if (!ensurePaired()) return
         sendPayload(
             id = ui.botId,
@@ -735,6 +752,7 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
         }
     }
     fun stop(targetBot: String = ui.botId) {
+        if (stopLocalBootstrap(targetBot)) return
         val phone = RootPhoneHarness.changes.value
         val hasPhoneToolInTurn = (phone.active && phone.botId == targetBot) ||
             (ui.streamBotId == targetBot && (ui.streamTool == "phone_workspace" || ui.streamTool == "phone" ||
@@ -830,6 +848,6 @@ internal class NativePulseModel(internal val activity: NativePulseActivity, rest
         request("POST", "/api/confirm", JSONObject().put("id", message.id).put("accepted", accepted)); refresh()
     }
     fun ackDemo(message: PulseMessage) = perform { request("POST", "/api/ack", JSONObject().put("ids", JSONArray().put(message.id))); refresh(); toast("演练已结束。") }
-    fun close() { clearActiveInstanceIf(this); draftJob?.cancel(); settingsWriteJob?.cancel(); flushSettingsPersistence(); persistDrafts(); draftWriter.shutdown(); scope.cancel() }
+    fun close() { localBootstrapJob?.cancel(); localSshSession.disconnect(); clearActiveInstanceIf(this); draftJob?.cancel(); settingsWriteJob?.cancel(); flushSettingsPersistence(); persistDrafts(); draftWriter.shutdown(); scope.cancel() }
 }
 

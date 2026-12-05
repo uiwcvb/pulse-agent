@@ -118,6 +118,7 @@ internal fun NativePulseModel.openSettings() {
         dark = savedApp != "light"
     )
     checkForUpdates(silent = true)
+    if (!ui.paired) return
     perform {
         val remote = request("GET", "/api/config")
         val rUrl = remote.optString("api_base_url").ifBlank { remote.optJSONObject("big_brain")?.optString("base_url").orEmpty() }
@@ -323,6 +324,20 @@ internal fun NativePulseModel.saveSettings() {
                     localCfg.put("big_brain", JSONObject(brainObj.toString()))
                     s.put("config", localCfg)
                 }
+            }
+            if (!ui.paired) {
+                val dark = ui.appearance != "light"
+                activity.systemBarsFor(dark)
+                ui = ui.copy(
+                    dark = dark,
+                    apiBaseUrl = cleanBase,
+                    apiKeyInput = cleanKey,
+                    defaultModel = cleanModel,
+                    hasApiKey = cleanKey.isNotBlank() || ui.hasApiKey,
+                    activePanel = null
+                )
+                toast("本地 API 与偏好已保存！可直接返回对话发 SSH 让 AI 装机")
+                return@perform
             }
             val updatePayload = JSONObject()
                 .put("fallback_enabled", ui.fallbackEnabled)

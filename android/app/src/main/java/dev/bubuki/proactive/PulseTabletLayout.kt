@@ -109,14 +109,16 @@ internal fun TabletSidebarPane(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val localReady = !s.paired && model.canRunLocalBootstrap()
                     Text(
                         when {
+                            localReady -> "$dateHeader · 直连自举模式"
                             !s.paired -> "$dateHeader · 未连接中枢"
                             !s.online -> "$dateHeader · 离线重连中"
                             phoneState.displayCreated -> "$dateHeader · 虚拟屏运行中"
                             else -> dateHeader
                         },
-                        color = c.muted,
+                        color = if (localReady) c.green else c.muted,
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

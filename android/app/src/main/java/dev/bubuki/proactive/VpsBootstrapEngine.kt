@@ -4,7 +4,12 @@ import android.util.Base64
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
+import com.jcraft.jsch.UserInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -24,45 +29,31 @@ internal data class BootstrapProviderPreset(
     val hint: String
 )
 
-internal data class BootstrapChatMessage(
-    val role: String,
-    val content: String,
-    val actions: List<String> = emptyList()
-)
-
-internal data class VpsDeployParams(
-    val host: String,
-    val port: Int = 22,
-    val username: String = "root",
-    val password: String = "",
-    val privateKey: String = "",
-    val passphrase: String = "",
-    val apiBaseUrl: String,
-    val apiKey: String,
-    val defaultModel: String,
-    val installCloudDesktop: Boolean = true,
-    val repoUrl: String = "https://github.com/uiwcvb/pulse-agent.git"
-)
-
-internal data class VpsDeployProgress(
-    val step: Int,
-    val totalSteps: Int,
-    val title: String,
-    val logLine: String = ""
-)
-
-internal data class VpsDeployResult(
+internal data class SshExecResult(
     val ok: Boolean,
-    val serverUrl: String = "",
-    val deviceToken: String = "",
-    val pairCode: String = "",
-    val pcAiPrompt: String = "",
-    val pcCliCmd: String = "",
-    val cloudDesktopReady: Boolean = false,
-    val publicReachable: Boolean = false,
+    val exitCode: Int,
+    val output: String,
+    val timedOut: Boolean = false,
     val error: String = ""
 )
 
+internal data class HttpProbeResult(
+    val ok: Boolean,
+    val statusCode: Int,
+    val elapsedMs: Long,
+    val bodySnippet: String,
+    val error: String = ""
+)
+
+/**
+ * [Module] VpsBootstrapEngine
+ * [Responsibility]
+ * 1. Direct OpenAI-compatible API helpers (`normalizeBaseUrl`, `fetchModelsDirect`, `verifyApiKeyDirect`).
+ * 2. Resilient persistent JSch SSH controller (`SshSessionController`) with `UIKeyboardInteractive`,
+ *    KeepAlive, streaming stdout/stderr callbacks, coroutine cancellation, `sudo -S` password piping,
+ *    and safe Base64 file upload (`uploadText`).
+ * 3. Direct phone-side `httpProbe` for verifying real public reachability / firewall rules.
+ */
 internal object VpsBootstrapEngine {
     val PROVIDER_PRESETS = listOf(
         BootstrapProviderPreset("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", "高性价比日常+推理"),
@@ -77,9 +68,17 @@ internal object VpsBootstrapEngine {
     private val NON_CHAT_MODEL_TOKENS = listOf(
         "embed", "ocr", "tts", "whisper", "moderation", "rerank", "audio", "speech", "image", "dall-e", "transcribe"
     )
-
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
-    private val ACTION_TAG_REGEX = Regex("\\[\\[ACTION:([A-Z0-9_]+)\\]\\]")
+
+    fun normalizeBaseUrl(raw: String): String {
+        var u = raw.trim().trimEnd('/')
+        if (u.endsWith("/chat/completions", ignoreCase = true)) {
+            u = u.substring(0, u.length - "/chat/completions".length).trimEnd('/')
+        } else if (u.endsWith("/models", ignoreCase = true)) {
+            u = u.substring(0, u.length - "/models".length).trimEnd('/')
+        }
+        return u
+    }
 
     fun parseModelIdsFromJson(rawBody: String): List<String> {
         val root = runCatching { JSONObject(rawBody) }.getOrNull() ?: return emptyList()
@@ -104,11 +103,35 @@ internal object VpsBootstrapEngine {
         return chatFirst + otherModels
     }
 
+    fun inferPresetForKey(apiKey: String): BootstrapProviderPreset? {
+        val k = apiKey.trim()
+        return when {
+            k.startsWith("sk-or-") -> PROVIDER_PRESETS.first { it.id == "openrouter" }
+            k.startsWith("AIza") -> PROVIDER_PRESETS.first { it.id == "gemini" }
+            else -> null
+        }
+    }
+
+    fun parsePairCode(raw: String): Pair<String, String>? {
+        var clean = raw.trim()
+        if (clean.isEmpty()) return null
+        if (clean.startsWith("DSCLAW1:", ignoreCase = true)) {
+            clean = clean.substring("DSCLAW1:".length).trim()
+        }
+        val sep = clean.lastIndexOf('|')
+        if (sep <= 0 || sep >= clean.length - 1) return null
+        val url = clean.substring(0, sep).trim().trimEnd('/')
+        val tok = clean.substring(sep + 1).trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        if (tok.isEmpty()) return null
+        return url to tok
+    }
+
     suspend fun fetchModelsDirect(
         baseUrl: String,
         apiKey: String
     ): Pair<List<String>, String> = withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = normalizeBaseUrl(baseUrl)
         val cleanKey = apiKey.trim()
         if (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://")) {
             return@withContext emptyList<String>() to "请先填写有效的 API Base URL（以 http:// 或 https:// 开头）"
@@ -149,99 +172,46 @@ internal object VpsBootstrapEngine {
         }
     }
 
-    fun inferPresetForKey(apiKey: String): BootstrapProviderPreset? {
-        val k = apiKey.trim()
-        return when {
-            k.startsWith("sk-or-") -> PROVIDER_PRESETS.first { it.id == "openrouter" }
-            k.startsWith("AIza") -> PROVIDER_PRESETS.first { it.id == "gemini" }
-            else -> null
-        }
-    }
-
-    fun parsePairCode(raw: String): Pair<String, String>? {
-        var clean = raw.trim()
-        if (clean.isEmpty()) return null
-        if (clean.startsWith("DSCLAW1:", ignoreCase = true)) {
-            clean = clean.substring("DSCLAW1:".length).trim()
-        }
-        val sep = clean.lastIndexOf('|')
-        if (sep <= 0 || sep >= clean.length - 1) return null
-        val url = clean.substring(0, sep).trim().trimEnd('/')
-        val tok = clean.substring(sep + 1).trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
-        if (tok.isEmpty()) return null
-        return url to tok
-    }
-
-    fun extractActions(rawText: String): Pair<String, List<String>> {
-        val actions = mutableListOf<String>()
-        val cleaned = ACTION_TAG_REGEX.replace(rawText) { m ->
-            val act = m.groupValues[1].trim()
-            if (act.isNotEmpty() && act !in actions) actions.add(act)
-            ""
-        }.trim()
-        return cleaned to actions
-    }
-
+    /**
+     * Real verification: resolves model via /models if blank, then sends a minimal
+     * `max_tokens=1` /chat/completions probe so invalid or unavailable model IDs fail fast.
+     */
     suspend fun verifyApiKeyDirect(
         baseUrl: String,
         apiKey: String,
         preferredModel: String
     ): Triple<Boolean, String, String> = withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanBase = normalizeBaseUrl(baseUrl)
         val cleanKey = apiKey.trim()
-        val cleanModel = preferredModel.trim()
+        var resolvedModel = preferredModel.trim()
         if (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://")) {
-            return@withContext Triple(false, cleanModel, "请填写有效的 API Base URL")
+            return@withContext Triple(false, resolvedModel, "请填写有效的 API Base URL")
         }
         if (cleanKey.isBlank()) {
-            return@withContext Triple(false, cleanModel, "请先填写 API Key")
+            return@withContext Triple(false, resolvedModel, "请先填写 API Key")
         }
         val client = SecureTransport.HTTP.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .build()
-        var resolvedModel = cleanModel
-        try {
-            val modReq = Request.Builder()
-                .url("$cleanBase/models")
-                .header("Authorization", "Bearer $cleanKey")
-                .get()
-                .build()
-            client.newCall(modReq).execute().use { resp ->
-                val txt = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    val data = runCatching { JSONObject(txt).optJSONArray("data") }.getOrNull()
-                    if (resolvedModel.isBlank() && data != null && data.length() > 0) {
-                        val allIds = (0 until data.length()).mapNotNull {
-                            data.optJSONObject(it)?.optString("id", "")?.trim()?.takeIf { id -> id.isNotEmpty() }
-                        }
-                        val nonChatTokens = listOf("embed", "ocr", "tts", "whisper", "moderation", "rerank", "audio", "speech", "image", "dall-e")
-                        resolvedModel = allIds.firstOrNull { id ->
-                            val low = id.lowercase()
-                            nonChatTokens.none { tok -> low.contains(tok) }
-                        } ?: allIds.firstOrNull().orEmpty()
-                    }
-                    if (resolvedModel.isBlank()) resolvedModel = "deepseek-chat"
-                    return@withContext Triple(true, resolvedModel, "接口验证通过，已就绪 ($resolvedModel)")
-                }
-                if (resp.code == 401 || resp.code == 403) {
-                    return@withContext Triple(false, resolvedModel, "API Key 无效或无权限 (HTTP ${resp.code})")
-                }
+
+        if (resolvedModel.isBlank()) {
+            val (ids, msg) = fetchModelsDirect(cleanBase, cleanKey)
+            if (ids.isNotEmpty()) {
+                resolvedModel = ids.first()
+            } else if (msg.contains("HTTP 401") || msg.contains("HTTP 403")) {
+                return@withContext Triple(false, "", msg)
+            } else {
+                resolvedModel = "deepseek-chat"
             }
-        } catch (_: Exception) {
         }
 
-        val testModel = resolvedModel.ifBlank { "deepseek-chat" }
         try {
             val bodyJson = JSONObject()
-                .put("model", testModel)
-                .put("max_tokens", 8)
-                .put(
-                    "messages",
-                    JSONArray().put(JSONObject().put("role", "user").put("content", "ping"))
-                )
+                .put("model", resolvedModel)
+                .put("max_tokens", 4)
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
             val chatReq = Request.Builder()
                 .url("$cleanBase/chat/completions")
                 .header("Authorization", "Bearer $cleanKey")
@@ -250,500 +220,337 @@ internal object VpsBootstrapEngine {
             client.newCall(chatReq).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (resp.isSuccessful) {
-                    return@withContext Triple(true, testModel, "模型验证通过 ($testModel)")
+                    return@withContext Triple(true, resolvedModel, "接口与模型验证通过 ($resolvedModel)")
                 }
                 val errMsg = runCatching {
                     JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
                 }.getOrDefault("")
-                Triple(false, testModel, errMsg.ifBlank { "验证失败 HTTP ${resp.code}" })
+                val friendly = when (resp.code) {
+                    401, 403 -> "API Key 无效或无权访问该模型 (HTTP ${resp.code})"
+                    404 -> "模型「$resolvedModel」不存在或路径错误，请点上方「获取模型列表」重选"
+                    else -> errMsg.ifBlank { "模型探针失败 HTTP ${resp.code}" }
+                }
+                Triple(false, resolvedModel, friendly)
             }
         } catch (e: Exception) {
-            Triple(false, testModel, PulseErrors.safeError(e))
+            Triple(false, resolvedModel, "直连接口失败：${PulseErrors.safeError(e)}")
         }
     }
 
-    suspend fun callBootstrapLlm(
-        baseUrl: String,
-        apiKey: String,
-        modelName: String,
-        history: List<BootstrapChatMessage>,
-        deployedResult: VpsDeployResult?,
-        shizukuState: ShizukuController.State
-    ): BootstrapChatMessage = withContext(Dispatchers.IO) {
-        val cleanBase = baseUrl.trim().trimEnd('/')
-        val cleanKey = apiKey.trim()
-        val sysPrompt = buildString {
-            appendLine("你是 Pulse Agent 的零门槛装机与全端配置向导，聪明利落、友善清楚（默认简体中文）。")
-            appendLine("当前用户只有 API Key，正在通过手机本地直连向你咨询并完成整套部署：")
-            appendLine("1) 给 AI 提供空白 Linux VPS 的 SSH，自动搭建云端中枢大脑 + 24/7 隔离云端桌面 (Xvfb + Chromium + Tmux)；")
-            appendLine("2) 手机免 Root 推荐通过 Shizuku 无线调试启动（关掉 Wi-Fi 切 5G 流量不断连），或使用内置无线 ADB；")
-            appendLine("3) 云端就绪后，复制一条附带 `/bootstrap/pc-skill.md` 启动 Skill 和 `DSCLAW1:` 配对码的指令发给电脑上的 AI（Claude Code / Codex / Antigravity / Cursor），由电脑 AI 自动配好电脑端。")
-            appendLine()
-            appendLine("【铁律】")
-            appendLine("- 严禁让用户在聊天框里发送 SSH 密码或 SSH 私钥正文！一旦需要填 SSH，请明确告诉用户点击下方安全表单按钮，并在回复末尾附加 `[[ACTION:OPEN_SSH_DEPLOY]]`（系统会在卡片里直接完成加密 SSH 部署，凭据绝不发给第三方模型）。")
-            appendLine("- 如果用户需要配置手机免 Root 权限，说明 Shizuku 无线启动步骤并附加 `[[ACTION:OPEN_SHIZUKU]]`。")
-            appendLine("- 如果用户已有中枢服务器地址和配对码，可附加 `[[ACTION:OPEN_PAIR_EXISTING]]`。")
-            if (deployedResult?.ok == true) {
-                appendLine("- 当前状态：VPS 云端大脑与云桌面已部署成功！地址 `${deployedResult.serverUrl}`，电脑端接入指令已生成，若用户问电脑怎么连，附加 `[[ACTION:COPY_PC_SKILL]]`。")
-            } else {
-                appendLine("- 当前状态：云端中枢尚未搭建。")
+    suspend fun httpProbe(url: String, timeoutSec: Int = 10): HttpProbeResult = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+            return@withContext HttpProbeResult(false, 0, 0L, "", "URL 必须以 http:// 或 https:// 开头")
+        }
+        val t0 = System.currentTimeMillis()
+        val tSec = timeoutSec.coerceIn(3, 30).toLong()
+        val client = SecureTransport.HTTP.newBuilder()
+            .connectTimeout(tSec, TimeUnit.SECONDS)
+            .readTimeout(tSec, TimeUnit.SECONDS)
+            .callTimeout(tSec + 3, TimeUnit.SECONDS)
+            .build()
+        try {
+            val req = Request.Builder().url(cleanUrl).get().build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty().take(500)
+                HttpProbeResult(
+                    ok = resp.isSuccessful,
+                    statusCode = resp.code,
+                    elapsedMs = System.currentTimeMillis() - t0,
+                    bodySnippet = body,
+                    error = if (resp.isSuccessful) "" else "HTTP ${resp.code}"
+                )
             }
-            appendLine(
-                "- 手机 Shizuku 状态：installed=${shizukuState.installed}, running=${shizukuState.binderAlive}, granted=${shizukuState.granted}"
+        } catch (e: Exception) {
+            HttpProbeResult(
+                ok = false,
+                statusCode = 0,
+                elapsedMs = System.currentTimeMillis() - t0,
+                bodySnippet = "",
+                error = PulseErrors.safeError(e)
             )
         }
-        val messagesJson = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", sysPrompt))
-        for (m in history.takeLast(14)) {
-            messagesJson.put(JSONObject().put("role", m.role).put("content", m.content))
-        }
-        val payload = JSONObject()
-            .put("model", modelName.ifBlank { "deepseek-chat" })
-            .put("messages", messagesJson)
-            .put("temperature", 0.5)
-        val client = SecureTransport.HTTP.newBuilder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .callTimeout(75, TimeUnit.SECONDS)
-            .build()
-        val req = Request.Builder()
-            .url("$cleanBase/chat/completions")
-            .header("Authorization", "Bearer $cleanKey")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
-        client.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val detail = runCatching {
-                    JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
-                }.getOrDefault("")
-                throw Exception(detail.ifBlank { "LLM HTTP ${resp.code}" })
+    }
+
+    internal fun cleanSshHost(raw: String): Pair<String, Int?> {
+        var h = raw.trim()
+        h = h.removePrefix("ssh://").removePrefix("http://").removePrefix("https://")
+        h = h.substringBefore('/')
+        if (h.contains('@')) h = h.substringAfterLast('@')
+        val colonIdx = h.lastIndexOf(':')
+        if (colonIdx > 0 && !h.startsWith("[")) {
+            val maybePort = h.substring(colonIdx + 1).toIntOrNull()
+            if (maybePort != null && maybePort in 1..65535) {
+                return h.substring(0, colonIdx).trim() to maybePort
             }
-            val obj = JSONObject(raw)
-            val content = obj.optJSONArray("choices")
-                ?.optJSONObject(0)
-                ?.optJSONObject("message")
-                ?.optString("content", "")
-                .orEmpty()
-                .trim()
-            val (cleanText, actions) = extractActions(content)
-            BootstrapChatMessage(role = "assistant", content = cleanText, actions = actions)
+        }
+        return h.trim() to null
+    }
+}
+
+/**
+ * Persistent, reconnectable JSch SSH session used by the local self-bootstrap Agent.
+ * Supports password, keyboard-interactive PAM, OpenSSH/PEM private keys, KeepAlive,
+ * streaming stdout/stderr callbacks, coroutine cancellation, and automatic `sudo -S`.
+ */
+internal class SshSessionController {
+    private val lock = Any()
+    @Volatile private var session: Session? = null
+    @Volatile private var activeChannel: ChannelExec? = null
+
+    @Volatile var host: String = ""; private set
+    @Volatile var port: Int = 22; private set
+    @Volatile var username: String = "root"; private set
+    @Volatile private var savedPassword: String = ""
+    @Volatile private var savedPrivateKey: String = ""
+    @Volatile private var savedPassphrase: String = ""
+
+    fun isConnected(): Boolean = session?.isConnected == true
+
+    fun summary(): String = if (host.isBlank()) "未连接" else "$username@$host:$port (${if (isConnected()) "已连接" else "待重连"})"
+
+    fun abortRunningCommand() {
+        runCatching { activeChannel?.disconnect() }
+    }
+
+    fun disconnect() {
+        synchronized(lock) {
+            runCatching { activeChannel?.disconnect() }
+            activeChannel = null
+            runCatching { session?.disconnect() }
+            session = null
         }
     }
 
-    suspend fun deployVpsOverSsh(
-        params: VpsDeployParams,
-        onProgress: (VpsDeployProgress) -> Unit
-    ): VpsDeployResult = withContext(Dispatchers.IO) {
-        val cleanHost = params.host.trim()
-        val cleanUser = params.username.trim().ifBlank { "root" }
-        val cleanPort = params.port.coerceIn(1, 65535)
-        if (cleanHost.isEmpty()) {
-            return@withContext VpsDeployResult(ok = false, error = "请填写 VPS 服务器 IP 或域名")
+    suspend fun connect(
+        hostInput: String = "",
+        portInput: Int = 0,
+        usernameInput: String = "",
+        passwordInput: String = "",
+        privateKeyInput: String = "",
+        passphraseInput: String = ""
+    ): SshExecResult = withContext(Dispatchers.IO) {
+        val (parsedHost, embeddedPort) = if (hostInput.isNotBlank()) VpsBootstrapEngine.cleanSshHost(hostInput) else (host to null)
+        val nextHost = parsedHost.ifBlank { host }.trim()
+        val nextPort = when {
+            portInput in 1..65535 -> portInput
+            embeddedPort != null -> embeddedPort
+            port in 1..65535 -> port
+            else -> 22
         }
-        if (params.password.isEmpty() && params.privateKey.isBlank()) {
-            return@withContext VpsDeployResult(ok = false, error = "请填写 SSH 登录密码或私钥")
+        val nextUser = usernameInput.trim().ifBlank { username.ifBlank { "root" } }
+        val nextPass = if (passwordInput.isNotEmpty()) passwordInput else savedPassword
+        val nextKey = if (privateKeyInput.isNotBlank()) privateKeyInput.trim() else savedPrivateKey
+        val nextPassphrase = if (passphraseInput.isNotEmpty()) passphraseInput else savedPassphrase
+
+        if (nextHost.isBlank()) {
+            return@withContext SshExecResult(false, -1, "", error = "缺少服务器 IP 或域名")
+        }
+        if (nextPass.isEmpty() && nextKey.isBlank()) {
+            return@withContext SshExecResult(false, -1, "", error = "缺少 SSH 登录密码或私钥")
         }
 
-        val totalSteps = if (params.installCloudDesktop) 6 else 5
-        var session: Session? = null
+        host = nextHost
+        port = nextPort
+        username = nextUser
+        savedPassword = nextPass
+        savedPrivateKey = nextKey
+        savedPassphrase = nextPassphrase
+
         try {
-            onProgress(VpsDeployProgress(1, totalSteps, "连接 VPS ($cleanUser@$cleanHost:$cleanPort)…"))
+            openFreshSessionLocked()
+            val probe = exec("uname -a 2>/dev/null || ver; whoami 2>/dev/null || true", useSudo = false, timeoutSec = 15)
+            SshExecResult(
+                ok = true,
+                exitCode = probe.exitCode,
+                output = "已连接 $nextUser@$nextHost:$nextPort\n${probe.output.trim()}"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SshExecResult(false, -1, "", error = humanizeSshError(e, nextHost, nextPort, nextUser))
+        }
+    }
+
+    private fun openFreshSessionLocked(): Session {
+        synchronized(lock) {
+            runCatching { session?.disconnect() }
             val jsch = JSch()
-            if (params.privateKey.isNotBlank()) {
-                val privBytes = params.privateKey.trim().toByteArray(StandardCharsets.UTF_8)
-                val passBytes = if (params.passphrase.isNotEmpty()) params.passphrase.toByteArray(StandardCharsets.UTF_8) else null
-                jsch.addIdentity("pulse-user", privBytes, null, passBytes)
+            if (savedPrivateKey.isNotBlank()) {
+                val privBytes = savedPrivateKey.toByteArray(StandardCharsets.UTF_8)
+                val passBytes = if (savedPassphrase.isNotEmpty()) savedPassphrase.toByteArray(StandardCharsets.UTF_8) else null
+                jsch.addIdentity("pulse-bootstrap", privBytes, null, passBytes)
             }
-            val sess = jsch.getSession(cleanUser, cleanHost, cleanPort)
-            session = sess
-            if (params.password.isNotEmpty()) {
-                sess.setPassword(params.password.toByteArray(StandardCharsets.UTF_8))
+            val sess = jsch.getSession(username, host, port)
+            if (savedPassword.isNotEmpty()) {
+                sess.setPassword(savedPassword.toByteArray(StandardCharsets.UTF_8))
+            }
+            sess.userInfo = object : UserInfo, UIKeyboardInteractive {
+                override fun getPassphrase(): String? = savedPassphrase.ifEmpty { null }
+                override fun getPassword(): String? = savedPassword.ifEmpty { null }
+                override fun promptPassword(message: String?): Boolean = savedPassword.isNotEmpty()
+                override fun promptPassphrase(message: String?): Boolean = savedPassphrase.isNotEmpty()
+                override fun promptYesNo(message: String?): Boolean = true
+                override fun showMessage(message: String?) {}
+                override fun promptKeyboardInteractive(
+                    destination: String?,
+                    name: String?,
+                    instruction: String?,
+                    prompt: Array<out String>?,
+                    echo: BooleanArray?
+                ): Array<String>? {
+                    if (prompt == null || savedPassword.isEmpty()) return null
+                    return Array(prompt.size) { savedPassword }
+                }
             }
             val cfg = Properties()
             cfg["StrictHostKeyChecking"] = "no"
             cfg["PreferredAuthentications"] = "publickey,password,keyboard-interactive"
+            cfg["TCPKeepAlive"] = "yes"
             sess.setConfig(cfg)
+            sess.serverAliveInterval = 15_000
+            sess.serverAliveCountMax = 6
             sess.connect(20_000)
+            session = sess
+            return sess
+        }
+    }
 
-            val sudo = if (cleanUser == "root") "" else "sudo -n "
-            val preflightCmd = buildPreflightScript(sudo)
-            val (rc1, out1) = execSsh(sess, preflightCmd, 90_000)
-            if (rc1 != 0 || !out1.contains("PREFLIGHT_OK")) {
-                return@withContext VpsDeployResult(
-                    ok = false,
-                    error = when {
-                        out1.contains("NEED_ROOT_OR_PASSWORDLESS_SUDO") -> "非 root 用户需要免密 sudo 权限，建议直接使用 root 登录"
-                        out1.contains("UNSUPPORTED_DISTRO_NEED_APT") -> "目前一键部署仅支持 Ubuntu / Debian (apt-get) 系统"
-                        else -> "VPS 预检失败: ${out1.takeLast(240)}"
-                    }
-                )
-            }
+    private fun ensureSession(): Session {
+        val cur = session
+        if (cur != null && cur.isConnected) return cur
+        if (host.isBlank()) throw IllegalStateException("尚未连接 SSH，请先调用 ssh_connect")
+        return openFreshSessionLocked()
+    }
 
-            onProgress(VpsDeployProgress(2, totalSteps, "安装 Python、Nginx${if (params.installCloudDesktop) " 与 Xvfb 云桌面组件" else ""}…", "正在 apt-get 安装运行依赖（首次约 1–2 分钟）"))
-            val pkgCmd = buildPkgInstallScript(sudo, params.installCloudDesktop)
-            val (rc2, out2) = execSsh(sess, pkgCmd, 360_000)
-            if (rc2 != 0 || !out2.contains("PKGS_OK")) {
-                return@withContext VpsDeployResult(ok = false, error = "安装系统依赖失败: ${out2.takeLast(300)}")
-            }
-
-            onProgress(VpsDeployProgress(3, totalSteps, "拉取 Pulse Agent 源码并初始化 Python 环境…"))
-            val repoB64 = Base64.encodeToString(params.repoUrl.trim().toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-            val cloneCmd = buildCloneAndVenvScript(sudo, repoB64)
-            val (rc3, out3) = execSsh(sess, cloneCmd, 360_000)
-            if (rc3 != 0 || !out3.contains("HUB_VENV_OK")) {
-                return@withContext VpsDeployResult(ok = false, error = "拉取代码或安装 Python 依赖失败: ${out3.takeLast(320)}")
-            }
-
-            onProgress(VpsDeployProgress(4, totalSteps, "启动中枢大脑服务与 Nginx WebSocket 网关…"))
-            val pubUrlB64 = Base64.encodeToString("http://$cleanHost/proactive-agent".toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-            val hostB64 = Base64.encodeToString(cleanHost.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-            val hubStartCmd = buildHubStartScript(sudo, pubUrlB64, hostB64)
-            val (rc4, out4) = execSsh(sess, hubStartCmd, 150_000)
-            if (rc4 != 0 || !out4.contains("HUB_LIVE_OK")) {
-                return@withContext VpsDeployResult(ok = false, error = "启动中枢或 Nginx 失败: ${out4.takeLast(320)}")
-            }
-
-            var cloudDesktopReady = false
-            if (params.installCloudDesktop) {
-                onProgress(VpsDeployProgress(5, totalSteps, "搭建 24/7 云端桌面 (Xvfb + Chromium + 终端)…", "首次安装 Playwright Chromium 可能需要 1–3 分钟"))
-                val desktopCmd = buildCloudDesktopScript(sudo)
-                val (rc5, out5) = execSsh(sess, desktopCmd, 480_000)
-                cloudDesktopReady = rc5 == 0 && out5.contains("CLOUD_DESKTOP_OK")
-            }
-
-            onProgress(VpsDeployProgress(totalSteps, totalSteps, "同步 API Key 与云桌面凭证并验收…"))
-            val apiCfgJson = JSONObject()
-                .put("api_base_url", params.apiBaseUrl.trim().trimEnd('/'))
-                .put("api_key", params.apiKey.trim())
-                .put("default_model", params.defaultModel.trim().ifBlank { "deepseek-chat" })
-            val apiCfgB64 = Base64.encodeToString(apiCfgJson.toString().toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-            val syncCmd = buildConfigSyncScript(sudo, apiCfgB64, cloudDesktopReady)
-            val (rc6, out6) = execSsh(sess, syncCmd, 60_000)
-            val m = Regex("__TOKEN_BEGIN__([A-Za-z0-9_\\-]+)__TOKEN_END__").find(out6)
-            val deviceToken = m?.groupValues?.get(1)?.trim().orEmpty()
-            if (rc6 != 0 || deviceToken.isEmpty()) {
-                return@withContext VpsDeployResult(ok = false, error = "同步远端配置失败: ${out6.takeLast(260)}")
-            }
-
-            val serverUrl = "http://$cleanHost/proactive-agent"
-            val publicOk = checkPublicHealth(serverUrl)
-            val pairCode = "DSCLAW1:$serverUrl|$deviceToken"
-            val pcPrompt = "请读取 $serverUrl/bootstrap/pc-skill.md（或仓库内的 .agents/skills/pulse-pc-bootstrap/SKILL.md），按其中步骤把这台电脑接入我的 Pulse Agent，配对码：$pairCode"
-            val pcCli = "python desktop/desktop_agent.py --pair-code \"$pairCode\" --save --check"
-            VpsDeployResult(
-                ok = true,
-                serverUrl = serverUrl,
-                deviceToken = deviceToken,
-                pairCode = pairCode,
-                pcAiPrompt = pcPrompt,
-                pcCliCmd = pcCli,
-                cloudDesktopReady = cloudDesktopReady,
-                publicReachable = publicOk
-            )
+    suspend fun exec(
+        command: String,
+        useSudo: Boolean = false,
+        timeoutSec: Int = 180,
+        onOutputChunk: ((String) -> Unit)? = null
+    ): SshExecResult = withContext(Dispatchers.IO) {
+        val cleanCmd = command.trim()
+        if (cleanCmd.isEmpty()) return@withContext SshExecResult(false, -1, "", error = "命令不能为空")
+        val sess = try {
+            ensureSession()
         } catch (e: Exception) {
-            VpsDeployResult(ok = false, error = PulseErrors.safeError(e))
-        } finally {
-            runCatching { session?.disconnect() }
+            return@withContext SshExecResult(false, -1, "", error = humanizeSshError(e, host, port, username))
         }
-    }
 
-    internal fun buildPreflightScript(sudo: String): String = """
-        |set -eu
-        |${sudo}true || { echo "NEED_ROOT_OR_PASSWORDLESS_SUDO"; exit 1; }
-        |command -v apt-get >/dev/null 2>&1 || { echo "UNSUPPORTED_DISTRO_NEED_APT"; exit 1; }
-        |${sudo}sh -c '
-        |  MEM=${'$'}(free -m | awk "/^Mem:/{print \$2}")
-        |  SWP=${'$'}(swapon --show --noheadings | wc -l)
-        |  if [ "${'$'}{MEM:-0}" -lt 1900 ] && [ "${'$'}{SWP:-0}" -eq 0 ] && [ ! -f /swapfile ]; then
-        |    (fallocate -l 1536M /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=1536 status=none)
-        |    chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile || true
-        |  fi
-        |'
-        |echo "PREFLIGHT_OK"
-    """.trimMargin("|")
-
-    internal fun buildPkgInstallScript(sudo: String, installCloudDesktop: Boolean): String {
-        val desktopPkgs = if (installCloudDesktop) {
-            "xvfb openbox xdotool scrot imagemagick dbus-x11 xauth xclip x11-utils fonts-noto-cjk tmux"
-        } else ""
-        return """
-            |set -eu
-            |${sudo}sh -c '
-            |  export DEBIAN_FRONTEND=noninteractive
-            |  apt-get update -y -qq
-            |  apt-get install -y -qq git python3 python3-venv python3-pip nginx openssl curl ca-certificates $desktopPkgs
-            |'
-            |echo "PKGS_OK"
-        """.trimMargin("|")
-    }
-
-    internal fun buildCloneAndVenvScript(sudo: String, repoB64: String): String = """
-        |set -eu
-        |${sudo}sh -s <<'REMOTE_CLONE'
-        |set -eu
-        |REPO=${'$'}(printf '%s' '$repoB64' | base64 -d)
-        |install -d -m 755 /opt/proactive-agent /opt/proactive-agent/data
-        |if [ -d /opt/proactive-agent/src/.git ]; then
-        |  git -C /opt/proactive-agent/src -c http.version=HTTP/1.1 pull --ff-only || true
-        |else
-        |  rm -rf /opt/proactive-agent/src
-        |  for i in 1 2 3; do
-        |    git -c http.version=HTTP/1.1 clone --depth 1 "${'$'}REPO" /opt/proactive-agent/src && break
-        |    rm -rf /opt/proactive-agent/src
-        |    sleep 2
-        |  done
-        |  test -d /opt/proactive-agent/src/server
-        |fi
-        |rm -rf /opt/proactive-agent/server /opt/proactive-agent/.agents
-        |cp -r /opt/proactive-agent/src/server /opt/proactive-agent/server
-        |if [ -d /opt/proactive-agent/src/.agents ]; then cp -r /opt/proactive-agent/src/.agents /opt/proactive-agent/.agents; fi
-        |if ! id proactive-agent >/dev/null 2>&1; then useradd --system --home-dir /opt/proactive-agent/data --shell /usr/sbin/nologin proactive-agent; fi
-        |chown -R proactive-agent:proactive-agent /opt/proactive-agent/data
-        |chmod 700 /opt/proactive-agent/data
-        |if [ ! -s /opt/proactive-agent/data/device-token ]; then
-        |  openssl rand -hex 24 > /opt/proactive-agent/data/device-token
-        |  chown proactive-agent:proactive-agent /opt/proactive-agent/data/device-token
-        |  chmod 600 /opt/proactive-agent/data/device-token
-        |fi
-        |chmod -R a+rX /opt/proactive-agent/server /opt/proactive-agent/.agents || true
-        |if [ ! -x /opt/proactive-agent/venv/bin/python ]; then python3 -m venv /opt/proactive-agent/venv; fi
-        |/opt/proactive-agent/venv/bin/pip install --disable-pip-version-check --retries 2 --resume-retries 3 --timeout 20 -q -r /opt/proactive-agent/server/requirements.txt || /opt/proactive-agent/venv/bin/pip install --disable-pip-version-check --retries 5 --resume-retries 5 --timeout 30 -q -i https://pypi.tuna.tsinghua.edu.cn/simple -r /opt/proactive-agent/server/requirements.txt
-        |REMOTE_CLONE
-        |echo "HUB_VENV_OK"
-    """.trimMargin("|")
-
-    internal fun buildHubStartScript(sudo: String, pubUrlB64: String, hostB64: String): String = """
-        |set -eu
-        |${sudo}sh -s <<'REMOTE_HUB'
-        |set -eu
-        |PUB_URL=${'$'}(printf '%s' '$pubUrlB64' | base64 -d)
-        |HOST_VAL=${'$'}(printf '%s' '$hostB64' | base64 -d)
-        |cat > /etc/systemd/system/proactive-agent.service <<UNIT
-        |[Unit]
-        |Description=Proactive Personal Agent Hub
-        |After=network-online.target
-        |Wants=network-online.target
-        |
-        |[Service]
-        |Type=simple
-        |User=proactive-agent
-        |Group=proactive-agent
-        |WorkingDirectory=/opt/proactive-agent/server
-        |Environment=AGENT_DATA_DIR=/opt/proactive-agent/data
-        |Environment=PYTHONDONTWRITEBYTECODE=1
-        |Environment=PYTHONUNBUFFERED=1
-        |Environment=BRAIN_ENGINE=legacy
-        |Environment=DS_CLAW_PUBLIC_URL=${'$'}PUB_URL
-        |Environment=PUBLIC_BLOCKED_HOSTS=${'$'}HOST_VAL
-        |ExecStart=/opt/proactive-agent/venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 18190 --workers 1 --proxy-headers --forwarded-allow-ips 127.0.0.1 --root-path /proactive-agent --no-access-log
-        |Restart=on-failure
-        |RestartSec=5
-        |UMask=0077
-        |MemoryMax=1280M
-        |
-        |[Install]
-        |WantedBy=multi-user.target
-        |UNIT
-        |mkdir -p /etc/nginx/snippets /etc/nginx/conf.d
-        |cat > /etc/nginx/snippets/proactive-agent.conf <<'NGINX'
-        |location = /proactive-agent { return 301 /proactive-agent/; }
-        |location ^~ /proactive-agent/ {
-        |    proxy_pass http://127.0.0.1:18190/;
-        |    proxy_http_version 1.1;
-        |    proxy_set_header Host ${'$'}host;
-        |    proxy_set_header X-Real-IP ${'$'}remote_addr;
-        |    proxy_set_header X-Forwarded-For ${'$'}proxy_add_x_forwarded_for;
-        |    proxy_set_header X-Forwarded-Proto ${'$'}scheme;
-        |    proxy_set_header Upgrade ${'$'}http_upgrade;
-        |    proxy_set_header Connection "upgrade";
-        |    proxy_read_timeout 180s;
-        |    proxy_send_timeout 180s;
-        |    proxy_buffering off;
-        |    client_max_body_size 12m;
-        |}
-        |NGINX
-        |/opt/proactive-agent/venv/bin/python - <<'PY'
-        |from pathlib import Path
-        |import re
-        |cands = [Path('/etc/nginx/sites-available/default')] + sorted(Path('/etc/nginx/conf.d').glob('*.conf'))
-        |target = next((p for p in cands if p.is_file() and re.search(r'(?m)^\s*server\s*\{', p.read_text())), None)
-        |if target is not None:
-        |    txt = target.read_text()
-        |    inc = '    include /etc/nginx/snippets/proactive-agent.conf;\n'
-        |    if 'proactive-agent.conf' not in txt:
-        |        m = re.search(r'(?m)^\s*server\s*\{', txt)
-        |        if m:
-        |            bak = Path('/opt/proactive-agent/nginx-' + target.name + '.bak')
-        |            if not bak.exists():
-        |                bak.write_text(txt)
-        |            target.write_text(txt[:m.end()] + '\n' + inc + txt[m.end():])
-        |    se = Path('/etc/nginx/sites-enabled/default')
-        |    if target == Path('/etc/nginx/sites-available/default') and se.parent.is_dir() and not se.exists():
-        |        se.symlink_to(target)
-        |else:
-        |    Path('/etc/nginx/conf.d/proactive-agent-default.conf').write_text(
-        |        'server {\n    listen 80 default_server;\n    listen [::]:80 default_server;\n    server_name _;\n    include /etc/nginx/snippets/proactive-agent.conf;\n}\n'
-        |    )
-        |PY
-        |nginx -t && systemctl enable --now nginx && systemctl reload nginx
-        |systemctl daemon-reload
-        |systemctl enable --now proactive-agent.service
-        |systemctl restart proactive-agent.service
-        |REMOTE_HUB
-        |for i in ${'$'}(seq 1 45); do
-        |  curl -fsS http://127.0.0.1:18190/health >/dev/null 2>&1 && break
-        |  sleep 1
-        |done
-        |curl -fsS http://127.0.0.1:18190/health >/dev/null
-        |echo "HUB_LIVE_OK"
-    """.trimMargin("|")
-
-    internal fun buildCloudDesktopScript(sudo: String): String = """
-        |set -eu
-        |${sudo}sh -s <<'REMOTE_DESKTOP'
-        |set -eu
-        |install -d -m 755 /opt/proactive-agent/cloud-computer/core /opt/proactive-agent/cloud-computer/desktop-home/workspace /opt/proactive-agent/cloud-computer/desktop-home/Downloads /opt/proactive-agent/browser-runtime /run/proactive-desktop
-        |(id -u proactive-desktop >/dev/null 2>&1 || useradd -r -M -d /opt/proactive-agent/cloud-computer/desktop-home -s /bin/bash proactive-desktop)
-        |for f in computer-openbox.xml computer_api.py computer_browser.py computer_desktop.py computer_files.py computer_models.py computer_requirements.txt computer_runtime.py computer_security.py computer_shell.py sandbox.py; do
-        |  if [ -f "/opt/proactive-agent/server/${'$'}f" ]; then cp "/opt/proactive-agent/server/${'$'}f" "/opt/proactive-agent/cloud-computer/${'$'}f"; fi
-        |done
-        |for cf in __init__.py search_engine.py tool_schemas.py; do
-        |  if [ -f "/opt/proactive-agent/server/core/${'$'}cf" ]; then cp "/opt/proactive-agent/server/core/${'$'}cf" "/opt/proactive-agent/cloud-computer/core/${'$'}cf"; fi
-        |done
-        |if [ -d /opt/proactive-agent/server/cloud_os ]; then
-        |  rm -rf /opt/proactive-agent/cloud-computer/cloud_os
-        |  cp -r /opt/proactive-agent/server/cloud_os /opt/proactive-agent/cloud-computer/cloud_os
-        |fi
-        |chown -R proactive-desktop:proactive-desktop /opt/proactive-agent/cloud-computer/desktop-home /run/proactive-desktop
-        |chmod 0750 /opt/proactive-agent/cloud-computer/desktop-home /run/proactive-desktop
-        |chmod -R a+rX /opt/proactive-agent/cloud-computer
-        |if [ ! -x /opt/proactive-agent/desktop-venv/bin/python ]; then python3 -m venv /opt/proactive-agent/desktop-venv; fi
-        |/opt/proactive-agent/desktop-venv/bin/pip install --disable-pip-version-check --retries 2 --resume-retries 3 --timeout 20 -q -r /opt/proactive-agent/cloud-computer/computer_requirements.txt || /opt/proactive-agent/desktop-venv/bin/pip install --disable-pip-version-check --retries 5 --resume-retries 5 --timeout 30 -q -i https://pypi.tuna.tsinghua.edu.cn/simple -r /opt/proactive-agent/cloud-computer/computer_requirements.txt
-        |export PLAYWRIGHT_BROWSERS_PATH=/opt/proactive-agent/browser-runtime
-        |(timeout 180 /opt/proactive-agent/desktop-venv/bin/python -m playwright install chromium --with-deps || timeout 180 /opt/proactive-agent/desktop-venv/bin/python -m playwright install chromium || true)
-        |chmod -R a+rX /opt/proactive-agent/desktop-venv /opt/proactive-agent/browser-runtime
-        |if [ ! -s /opt/proactive-agent/cloud-computer/computer-token ]; then
-        |  openssl rand -hex 24 > /opt/proactive-agent/cloud-computer/computer-token
-        |fi
-        |chown proactive-desktop:proactive-desktop /opt/proactive-agent/cloud-computer/computer-token
-        |chmod 600 /opt/proactive-agent/cloud-computer/computer-token
-        |cat > /etc/systemd/system/proactive-desktop.service <<'UNIT'
-        |[Unit]
-        |Description=Proactive Agent Isolated Cloud Desktop Service
-        |After=network.target
-        |
-        |[Service]
-        |Type=simple
-        |User=proactive-desktop
-        |Group=proactive-desktop
-        |PrivateTmp=yes
-        |RuntimeDirectory=proactive-desktop
-        |RuntimeDirectoryMode=0750
-        |WorkingDirectory=/opt/proactive-agent/cloud-computer
-        |Environment=HOME=/opt/proactive-agent/cloud-computer/desktop-home
-        |Environment=USER=proactive-desktop
-        |Environment=XDG_RUNTIME_DIR=/run/proactive-desktop
-        |Environment=LANG=C.UTF-8
-        |Environment=LC_ALL=C.UTF-8
-        |Environment=PYTHONPATH=/opt/proactive-agent/cloud-computer
-        |Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/proactive-agent/browser-runtime
-        |Environment=COMPUTER_XAUTH_EXECUTABLE=/usr/bin/xauth
-        |Environment=COMPUTER_HOST=127.0.0.1
-        |Environment=COMPUTER_PORT=18193
-        |Environment=COMPUTER_TOKEN_FILE=/opt/proactive-agent/cloud-computer/computer-token
-        |MemoryMax=2560M
-        |CPUQuota=200%
-        |ExecStart=/opt/proactive-agent/desktop-venv/bin/python /opt/proactive-agent/cloud-computer/computer_runtime.py
-        |Restart=always
-        |RestartSec=3
-        |
-        |[Install]
-        |WantedBy=multi-user.target
-        |UNIT
-        |systemctl daemon-reload
-        |systemctl enable --now proactive-desktop.service
-        |systemctl restart proactive-desktop.service
-        |REMOTE_DESKTOP
-        |COMP_TOK=${'$'}(${sudo}cat /opt/proactive-agent/cloud-computer/computer-token)
-        |for i in ${'$'}(seq 1 30); do
-        |  curl -sf -H "Authorization: Bearer ${'$'}COMP_TOK" http://127.0.0.1:18193/status >/dev/null 2>&1 && break
-        |  sleep 1
-        |done
-        |curl -sf -H "Authorization: Bearer ${'$'}COMP_TOK" http://127.0.0.1:18193/status >/dev/null
-        |echo "CLOUD_DESKTOP_OK"
-    """.trimMargin("|")
-
-    internal fun buildConfigSyncScript(sudo: String, apiCfgB64: String, cloudDesktopReady: Boolean): String = """
-        |set -eu
-        |DEV_TOK=${'$'}(${sudo}cat /opt/proactive-agent/data/device-token)
-        |COMP_TOK=${'$'}(${sudo}sh -c 'cat /opt/proactive-agent/cloud-computer/computer-token 2>/dev/null || true')
-        |export DEV_TOK COMP_TOK
-        |/opt/proactive-agent/venv/bin/python - <<'PY'
-        |import base64, json, os, urllib.request
-        |patch = json.loads(base64.b64decode('$apiCfgB64').decode('utf-8'))
-        |model = patch.get('default_model') or 'deepseek-chat'
-        |patch['small_brain'] = {'base_url': patch['api_base_url'], 'api_key': patch['api_key'], 'model': model}
-        |patch['big_brain'] = {'base_url': patch['api_base_url'], 'api_key': patch['api_key'], 'model': model}
-        |comp_tok = os.environ.get('COMP_TOK', '').strip()
-        |dev_tok = os.environ.get('DEV_TOK', '').strip()
-        |if '$cloudDesktopReady'.lower() == 'true' and comp_tok:
-        |    patch['cloud_computer_mode'] = 'http'
-        |    patch['cloud_computer_url'] = 'http://127.0.0.1:18193'
-        |    patch['cloud_computer_token'] = comp_tok
-        |    patch['cloud_computer_status'] = 'ready'
-        |req = urllib.request.Request(
-        |    'http://127.0.0.1:18190/api/config',
-        |    data=json.dumps(patch).encode('utf-8'),
-        |    headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + dev_tok},
-        |    method='POST',
-        |)
-        |opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        |with opener.open(req, timeout=20) as resp:
-        |    assert resp.status == 200
-        |print('__TOKEN_BEGIN__' + dev_tok + '__TOKEN_END__')
-        |PY
-    """.trimMargin("|")
-
-    private fun checkPublicHealth(serverUrl: String): Boolean {
-        return try {
-            val client = SecureTransport.HTTP.newBuilder()
-                .connectTimeout(6, TimeUnit.SECONDS)
-                .readTimeout(6, TimeUnit.SECONDS)
-                .callTimeout(8, TimeUnit.SECONDS)
-                .build()
-            val req = Request.Builder().url("$serverUrl/health").get().build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        } catch (_: Exception) {
-            false
+        val finalCmd = if (useSudo && username != "root") {
+            val cmdB64 = Base64.encodeToString(cleanCmd.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+            if (savedPassword.isNotEmpty()) {
+                val passB64 = Base64.encodeToString((savedPassword + "\n").toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+                "printf '%s' '$passB64' | base64 -d | sudo -S -p '' sh -c \"printf '%s' '$cmdB64' | base64 -d | bash\""
+            } else {
+                "sudo -n sh -c \"printf '%s' '$cmdB64' | base64 -d | bash\""
+            }
+        } else {
+            val cmdB64 = Base64.encodeToString(cleanCmd.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+            "printf '%s' '$cmdB64' | base64 -d | bash 2>&1 || printf '%s' '$cmdB64' | base64 -d | sh 2>&1"
         }
-    }
 
-    private fun execSsh(session: Session, script: String, timeoutMs: Long): Pair<Int, String> {
-        val channel = session.openChannel("exec") as ChannelExec
+        val channel = sess.openChannel("exec") as ChannelExec
+        activeChannel = channel
         val outBuf = ByteArrayOutputStream()
-        val b64 = Base64.encodeToString(script.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-        channel.setCommand("printf '%s' '$b64' | base64 -d | bash")
-        channel.inputStream = null
-        channel.setErrStream(outBuf)
-        val stdout = channel.inputStream
-        channel.connect(20_000)
-        val deadline = System.currentTimeMillis() + timeoutMs
-        val buf = ByteArray(4096)
-        while (System.currentTimeMillis() < deadline) {
-            while (stdout.available() > 0) {
-                val n = stdout.read(buf)
-                if (n <= 0) break
-                outBuf.write(buf, 0, n)
+        try {
+            channel.setCommand(finalCmd)
+            channel.inputStream = null
+            channel.setErrStream(outBuf)
+            val stdout = channel.inputStream
+            channel.connect(20_000)
+
+            val deadline = System.currentTimeMillis() + timeoutSec.coerceIn(5, 600) * 1000L
+            val buf = ByteArray(4096)
+            var lastNotifyAt = 0L
+            var timedOut = false
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                var readAny = false
+                while (stdout.available() > 0) {
+                    val n = stdout.read(buf)
+                    if (n <= 0) break
+                    outBuf.write(buf, 0, n)
+                    readAny = true
+                }
+                if (readAny && onOutputChunk != null) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotifyAt >= 280L) {
+                        lastNotifyAt = now
+                        onOutputChunk(outBuf.toString(StandardCharsets.UTF_8.name()))
+                    }
+                }
+                if (channel.isClosed) {
+                    if (stdout.available() > 0) continue
+                    break
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    timedOut = true
+                    break
+                }
+                Thread.sleep(120)
             }
-            if (channel.isClosed) {
-                if (stdout.available() > 0) continue
-                break
-            }
-            Thread.sleep(150)
+            val text = outBuf.toString(StandardCharsets.UTF_8.name())
+            onOutputChunk?.invoke(text)
+            val rc = if (channel.isClosed) channel.exitStatus else -1
+            SshExecResult(
+                ok = !timedOut && rc == 0,
+                exitCode = rc,
+                output = text,
+                timedOut = timedOut,
+                error = when {
+                    timedOut -> "命令执行超过 ${timeoutSec} 秒超时"
+                    rc != 0 -> "命令退出码 $rc"
+                    else -> ""
+                }
+            )
+        } catch (e: CancellationException) {
+            runCatching { channel.disconnect() }
+            throw e
+        } catch (e: Exception) {
+            SshExecResult(false, -1, outBuf.toString(StandardCharsets.UTF_8.name()), error = humanizeSshError(e, host, port, username))
+        } finally {
+            runCatching { channel.disconnect() }
+            if (activeChannel === channel) activeChannel = null
         }
-        val rc = if (channel.isClosed) channel.exitStatus else -1
-        channel.disconnect()
-        return rc to outBuf.toString(StandardCharsets.UTF_8.name())
+    }
+
+    suspend fun uploadText(
+        remotePath: String,
+        content: String,
+        mode: String = "0644",
+        useSudo: Boolean = true
+    ): SshExecResult {
+        val cleanPath = remotePath.trim()
+        if (cleanPath.isEmpty()) return SshExecResult(false, -1, "", error = "remote_path 不能为空")
+        val pathB64 = Base64.encodeToString(cleanPath.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        val contentB64 = Base64.encodeToString(content.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        val cleanMode = mode.trim().ifBlank { "0644" }.filter { it.isDigit() }.take(4).ifBlank { "0644" }
+        val script = """
+            set -eu
+            TARGET=${'$'}(printf '%s' '$pathB64' | base64 -d)
+            mkdir -p "${'$'}(dirname "${'$'}TARGET")"
+            printf '%s' '$contentB64' | base64 -d > "${'$'}TARGET"
+            chmod $cleanMode "${'$'}TARGET"
+            echo "UPLOADED:${'$'}TARGET (${content.toByteArray(StandardCharsets.UTF_8).size} bytes)"
+        """.trimIndent()
+        return exec(script, useSudo = useSudo, timeoutSec = 30)
+    }
+
+    private fun humanizeSshError(e: Exception, h: String, p: Int, u: String): String {
+        val raw = e.message.orEmpty()
+        return when {
+            raw.contains("Auth fail", ignoreCase = true) || raw.contains("Auth cancel", ignoreCase = true) ->
+                "SSH 认证失败 ($u@$h:$p)：用户名、密码或私钥不正确，或服务器禁用了密码登录"
+            raw.contains("UnknownHost", ignoreCase = true) ->
+                "无法解析服务器地址「$h」，请检查 IP 或域名是否正确"
+            raw.contains("Connection refused", ignoreCase = true) ->
+                "连接被拒绝 ($h:$p)：请确认服务器 SSH 端口是否为 $p 且 sshd 正在运行"
+            raw.contains("timed out", ignoreCase = true) || raw.contains("timeout", ignoreCase = true) ->
+                "连接超时 ($h:$p)：请检查服务器公网 IP、端口及云厂商安全组是否放行 $p"
+            raw.contains("invalid privatekey", ignoreCase = true) ->
+                "SSH 私钥格式无法识别，请确认粘贴了完整的 BEGIN ... PRIVATE KEY 到 END ... PRIVATE KEY 内容"
+            else -> PulseErrors.safeError(e)
+        }
     }
 }

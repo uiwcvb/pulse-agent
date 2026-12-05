@@ -226,8 +226,6 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
     }
     var pairModeTab by remember(visible, needPair) { mutableStateOf("key_first") }
     var selectedPresetId by remember(visible) { mutableStateOf("custom") }
-    var directWizardOpen by remember(visible) { mutableStateOf(false) }
-    var directWizardStartSsh by remember(visible) { mutableStateOf(false) }
     var directVerifying by remember { mutableStateOf(false) }
     var directMsg by remember { mutableStateOf("") }
     var directOk by remember { mutableStateOf<Boolean?>(null) }
@@ -255,27 +253,6 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
         enter = fadeIn(tween(if (gateReduceMotion) 110 else 160)),
         exit = fadeOut(tween(110))
     ) {
-        if (directWizardOpen && needPair) {
-            LocalBootstrapWizardOverlay(
-                model = model,
-                initialBaseUrl = baseUrl,
-                initialApiKey = apiKey,
-                initialModel = modelName,
-                startWithSshDialog = directWizardStartSsh,
-                onSwitchToPairExisting = {
-                    directWizardOpen = false
-                    directWizardStartSsh = false
-                    wizardStep = "api"
-                    pairModeTab = "pair_existing"
-                },
-                onDismiss = {
-                    directWizardOpen = false
-                    directWizardStartSsh = false
-                }
-            )
-            return@AnimatedVisibility
-        }
-
         val currentStepIndex = when {
             !needPair -> 2
             wizardStep == "permissions" -> 1
@@ -373,8 +350,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                                                     directOk = false
                                                     directMsg = "先在第 2 步填入 API Base URL 和 API Key"
                                                 } else {
-                                                    directWizardStartSsh = false
-                                                    directWizardOpen = true
+                                                    model.enterLocalBootstrapWorkspace(baseUrl, apiKey, modelName)
                                                 }
                                             }
                                         }
@@ -767,25 +743,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                                                 if (resolvedModel.isNotBlank() && modelName.isBlank()) {
                                                     modelName = resolvedModel
                                                 }
-                                                model.updateSettingsField(
-                                                    apiBaseUrl = baseUrl.trim(),
-                                                    apiKeyInput = apiKey.trim(),
-                                                    defaultModel = modelName.trim()
-                                                )
-                                                withContext(Dispatchers.IO) {
-                                                    val appCtx = model.activity.applicationContext
-                                                    runCatching {
-                                                        SecurePrefs.update(appCtx) { st ->
-                                                            val cfg = st.optJSONObject("config") ?: JSONObject()
-                                                            cfg.put("api_base_url", baseUrl.trim())
-                                                                .put("api_key", apiKey.trim())
-                                                                .put("default_model", modelName.trim())
-                                                            st.put("config", cfg)
-                                                        }
-                                                    }
-                                                }
-                                                directWizardStartSsh = false
-                                                directWizardOpen = true
+                                                model.enterLocalBootstrapWorkspace(baseUrl, apiKey, modelName)
                                             }
                                         }
                                     } else if (needPair) {
@@ -802,7 +760,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                             } else {
                                 Text(
                                     when {
-                                        needPair && pairModeTab == "key_first" -> "验证 API · 下一步 AI 移植上云 →"
+                                        needPair && pairModeTab == "key_first" -> "验证 API · 进入对话让 AI 装机 →"
                                         needPair -> "保存并连接服务器"
                                         else -> "保存并完成配置"
                                     },
@@ -828,7 +786,7 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                                     .padding(vertical = 2.dp, horizontal = 4.dp)
                             )
                             Text(
-                                "已有服务器 SSH？直接打开移植表单 →",
+                                "跳过验证 · 直接进对话发 SSH →",
                                 color = c.accent,
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -838,10 +796,9 @@ internal fun WhaleChanApiGate(model: NativePulseModel) {
                                     .iosPressScale(0.96f) {
                                         if (apiKey.isBlank() || baseUrl.isBlank()) {
                                             directOk = false
-                                            directMsg = "先填入 API Base URL 和 API Key，部署时 AI 会一起自动同步到服务器"
+                                            directMsg = "先填入 API Base URL 和 API Key"
                                         } else {
-                                            directWizardStartSsh = true
-                                            directWizardOpen = true
+                                            model.enterLocalBootstrapWorkspace(baseUrl, apiKey, modelName)
                                         }
                                     }
                                     .padding(vertical = 2.dp, horizontal = 4.dp)
