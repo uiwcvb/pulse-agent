@@ -315,9 +315,16 @@ class SchedulerEngine:
                 continue
             skips = int(r.get('consecutive_skips') or 0)
             nxt = float(r.get('next_run') or 0)
-            if skips >= 3 or (nxt > 0 and nxt < now_val - 1800 and not r.get('daily_time')):
-                stale_routines.append({'id': r.get('id'), 'goal': str(r.get('goal') or '')[:60], 'consecutive_skips': skips, 'next_run_bj': self.fmt_bj(nxt)})
-                warnings.append(f"routine {r.get('id')} 连续跳过 {skips} 次或过期未推进 (next={self.fmt_bj(nxt)})")
+            overdue_s = max(0, round(now_val - nxt)) if nxt > 0 else 0
+            if skips >= 3 or overdue_s >= 1800:
+                stale_routines.append({
+                    'id': r.get('id'),
+                    'goal': str(r.get('goal') or '')[:60],
+                    'consecutive_skips': skips,
+                    'overdue_seconds': overdue_s,
+                    'next_run_bj': self.fmt_bj(nxt),
+                })
+                warnings.append(f"routine {r.get('id')} 滞留 {overdue_s // 60} 分钟或连续跳过 {skips} 次 (next={self.fmt_bj(nxt)})")
         cur_view = self.build_curiosity_poll_view(now_val)
         cur_min = int(cur_view.get('interval_minutes') or 30)
         last_cur = float(cur_view.get('last_run') or 0)
@@ -432,6 +439,8 @@ class SchedulerEngine:
                 or (r.get('deferred_reason') == 'quiet_hours' and float(r.get('next_run') or 0) > now_t)
             ):
                 sched_state = 'deferred_by_quiet'
+            elif overdue_s >= 1800:
+                sched_state = 'stalled_catchup'
             elif overdue_s > 0:
                 sched_state = 'queued_catchup'
             else:
@@ -447,6 +456,9 @@ class SchedulerEngine:
                     'interval_hours': r.get('interval_hours', 24),
                     'schedule_mode': mode_desc,
                     'schedule_state': sched_state,
+                    'overdue_seconds': overdue_s,
+                    'last_status': r.get('last_status', ''),
+                    'last_error': str(r.get('last_error') or '')[:140],
                     'next_run_bj': self.fmt_bj(r.get('next_run')),
                     'last_run_bj': self.fmt_bj(r.get('last_run')),
                     'goal': (raw_goal[:240] + '…') if len(raw_goal) > 240 else raw_goal,

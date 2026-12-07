@@ -339,8 +339,10 @@ final class DisplayInputHelper {
     }
 
     static boolean injectSwipe(Handler inputHandler, Runnable onFrameSchedule, int displayId, int x1, int y1, int x2, int y2, int durationMs) {
-        inputHandler.removeCallbacksAndMessages(null);
-        final int steps = Math.max(6, Math.min(60, durationMs / 14));
+        if (inputHandler != null) inputHandler.removeCallbacksAndMessages(null);
+        final int safeDur = Math.max(40, Math.min(2500, durationMs));
+        final int steps = Math.max(8, Math.min(48, safeDur / 14));
+        final long stepMs = Math.max(8L, safeDur / (long) steps);
         final long downTime = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[]{new MotionEvent.PointerProperties()};
         props[0].id = 0;
@@ -354,51 +356,51 @@ final class DisplayInputHelper {
         MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
         boolean ok;
         try {
-            ok = injectEvent(down, displayId, INJECT_MODE_ASYNC);
+            ok = injectEvent(down, displayId, INJECT_MODE_WAIT_FOR_RESULT);
         } finally {
             down.recycle();
         }
         if (!ok) return false;
 
         for (int i = 1; i <= steps; i++) {
-            final int stepIdx = i;
-            final long delayMs = Math.round(((float) i / steps) * durationMs);
-            inputHandler.postDelayed(() -> {
-                MotionEvent.PointerProperties[] p = new MotionEvent.PointerProperties[]{new MotionEvent.PointerProperties()};
-                p[0].id = 0;
-                p[0].toolType = MotionEvent.TOOL_TYPE_FINGER;
-                MotionEvent.PointerCoords[] c = new MotionEvent.PointerCoords[]{new MotionEvent.PointerCoords()};
-                c[0].pressure = 1f;
-                c[0].size = 1f;
-                long eventTime = SystemClock.uptimeMillis();
-                if (stepIdx < steps) {
-                    float t = (float) stepIdx / steps;
-                    float smooth = t * t * (3f - 2f * t);
-                    c[0].x = x1 + (x2 - x1) * smooth;
-                    c[0].y = y1 + (y2 - y1) * smooth;
-                    MotionEvent move = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_MOVE, 1, p, c, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
-                    try {
-                        injectEvent(move, displayId, INJECT_MODE_ASYNC);
-                    } finally {
-                        move.recycle();
-                    }
-                    if (stepIdx % 2 == 0 && onFrameSchedule != null) onFrameSchedule.run();
-                } else {
-                    c[0].x = x2;
-                    c[0].y = y2;
-                    MotionEvent up = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_UP, 1, p, c, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
-                    try {
-                        if (!injectEvent(up, displayId, INJECT_MODE_ASYNC)) {
-                            injectEvent(up, displayId, INJECT_MODE_ASYNC);
-                        }
-                    } finally {
-                        up.recycle();
-                    }
-                    if (onFrameSchedule != null) onFrameSchedule.run();
+            try { Thread.sleep(stepMs); } catch (InterruptedException ignored) {}
+            long eventTime = SystemClock.uptimeMillis();
+            if (i < steps) {
+                float t = (float) i / steps;
+                float smooth = t * t * (3f - 2f * t);
+                coords[0].x = x1 + (x2 - x1) * smooth;
+                coords[0].y = y1 + (y2 - y1) * smooth;
+                MotionEvent move = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_MOVE, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+                try {
+                    injectEvent(move, displayId, INJECT_MODE_WAIT_FOR_RESULT);
+                } finally {
+                    move.recycle();
                 }
-            }, delayMs);
+            } else {
+                coords[0].x = x2;
+                coords[0].y = y2;
+                MotionEvent up = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_UP, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+                try {
+                    if (!injectEvent(up, displayId, INJECT_MODE_WAIT_FOR_RESULT)) {
+                        injectEvent(up, displayId, INJECT_MODE_WAIT_FOR_RESULT);
+                    }
+                } finally {
+                    up.recycle();
+                }
+            }
         }
+        if (onFrameSchedule != null) onFrameSchedule.run();
         return true;
+    }
+
+    static boolean injectCtrlV(int displayId) {
+        long now = SystemClock.uptimeMillis();
+        int meta = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V, 0, meta, VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
+        KeyEvent up = KeyEvent.changeAction(down, KeyEvent.ACTION_UP);
+        boolean ok = injectEvent(down, displayId, INJECT_MODE_WAIT_FOR_RESULT);
+        if (ok) injectEvent(up, displayId, INJECT_MODE_WAIT_FOR_RESULT);
+        return ok;
     }
 
     static boolean injectKey(int displayId, int keyCode) {

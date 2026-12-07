@@ -1,7 +1,10 @@
 package dev.bubuki.proactive
 
 import android.content.Context
+import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
@@ -112,6 +115,86 @@ internal fun RootPhoneHarness.formatInteractiveNodesBrief(displayId: Int): Strin
     }
 }
 
+internal fun trySetTextOnFocusedNode(displayId: Int, text: String, clear: Boolean): Boolean {
+    if (Build.VERSION.SDK_INT < 30) return false
+    val svc = PulseAccessibilityService.instance ?: return false
+    val windows = runCatching { svc.windowsOnAllDisplays?.get(displayId) }.getOrNull() ?: return false
+    val payload = if (clear && text.isEmpty()) "" else text
+    for (win in windows) {
+        val root = runCatching { win?.root }.getOrNull() ?: continue
+        var focused: AccessibilityNodeInfo? = null
+        try {
+            focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            val target = focused?.takeIf {
+                it.isEditable || it.className?.toString()?.contains("EditText", ignoreCase = true) == true
+            } ?: continue
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, payload)
+            }
+            if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                return true
+            }
+        } catch (_: Throwable) {
+            // Fall through to root clipboard / IME injection
+        } finally {
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 34) {
+                runCatching { if (focused != null && focused !== root) focused.recycle() }
+                runCatching { root.recycle() }
+            }
+        }
+    }
+    return false
+}
+
+internal fun RootPhoneHarness.executeDirectTextAction(
+    input: JSONObject,
+    currentDisplay: Int,
+    dispW: Int,
+    dispH: Int
+): JSONObject {
+    if (currentDisplay <= 0) throw Exception("虚拟屏尚未启动任何应用 (display_not_created)，请先调用 launch 打开目标应用")
+    val txt = input.optString("text", input.optString("value", ""))
+    val clear = input.optBoolean("clear", false)
+    if (!clear && txt.isEmpty()) {
+        return JSONObject().put("uid", 0).put("ok", false).put("error", "text 操作需要提供要输入的 text 或设置 clear=true")
+    }
+    val pasteRes = if (trySetTextOnFocusedNode(currentDisplay, txt, clear)) {
+        JSONObject()
+            .put("uid", 0).put("ok", true).put("created", true)
+            .put("displayId", currentDisplay).put("display_id", currentDisplay)
+            .put("typed", true).put("cleared", clear).put("characters", txt.length)
+            .put("method", "a11y_focused_set_text")
+    } else {
+        privilege!!.execute(
+            JSONObject()
+                .put("op", "text")
+                .put("display_id", currentDisplay)
+                .put("text", txt)
+                .put("clear", clear)
+        )
+    }
+    if (input.optBoolean("submit", false) || input.optBoolean("press_enter", false) || input.optBoolean("send", false)) {
+        Thread.sleep(160L)
+        privilege!!.execute(JSONObject().put("op", "key").put("display_id", currentDisplay).put("key", "enter"))
+    }
+    val skipTree = input.optBoolean("skip_tree", false) || input.optBoolean("pure_vision", false)
+    if (!skipTree && !input.optBoolean("manual", false)) {
+        val afterTree = readUiTreeForDisplay(currentDisplay, dispW, dispH, forceRefresh = true, waitMs = 350L)
+        val summary = afterTree.optString("summary", "")
+        val pHash = afterTree.optString("treeHash", "")
+        state.update { it.copy(lastTreeSummary = summary) }
+        pasteRes.put("package", afterTree.optString("package", "unknown"))
+            .put("treeHash", pHash).put("tree_hash", pHash)
+            .put("nodeCount", afterTree.optInt("nodeCount", 0))
+            .put("ui_tree", summary)
+    }
+    if (!input.optBoolean("manual", false)) {
+        attachLatestDisplayFrame(pasteRes, currentDisplay)
+    }
+    return pasteRes
+}
+
 internal fun RootPhoneHarness.executeTapAndTypeAction(
     base: Context,
     input: JSONObject,
@@ -144,6 +227,7 @@ internal fun RootPhoneHarness.executeTapAndTypeAction(
     val tx = if (hasExplicitCoords) input.optInt("x") else (resolvedNode?.centerX ?: throw Exception("未识别到输入框节点 (ref=$ref, target=$targetLabel, id=$resId)；当前可交互节点: $brief"))
     val ty = if (hasExplicitCoords) input.optInt("y") else (resolvedNode?.centerY ?: throw Exception("未识别到输入框节点 (ref=$ref, target=$targetLabel, id=$resId)；当前可交互节点: $brief"))
     var a11yOk = false
+    var a11yMethod = "accessibility_set_text"
     if ((txt.isNotEmpty() || clear) && resolvedNode != null) {
         a11yOk = if (txt.isEmpty() && clear) {
             PulseAccessibilityService.performAccessibilityAction(currentDisplay, resolvedNode, "clear_text", "")
@@ -163,11 +247,17 @@ internal fun RootPhoneHarness.executeTapAndTypeAction(
                 PulseAccessibilityService.performAccessibilityAction(currentDisplay, resolvedNode, "set_text", txt)
             }
         }
+        if (!a11yOk && (txt.isNotEmpty() || clear)) {
+            if (trySetTextOnFocusedNode(currentDisplay, txt, clear)) {
+                a11yOk = true
+                a11yMethod = "a11y_focused_set_text"
+            }
+        }
     }
     val typeRes = if (txt.isEmpty() && !clear) {
         JSONObject()
     } else if (a11yOk) {
-        JSONObject().put("ok", true).put("typed", true).put("cleared", clear).put("method", "accessibility_set_text")
+        JSONObject().put("ok", true).put("typed", true).put("cleared", clear).put("method", a11yMethod)
     } else {
         privilege!!.execute(JSONObject().put("op", "text").put("display_id", currentDisplay).put("text", txt).put("clear", clear))
     }

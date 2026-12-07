@@ -964,17 +964,8 @@ internal fun NativePulseModel.saveApiChannel(
     }
 }
 
-internal fun NativePulseModel.toggleApiChannel(ch: PulseApiChannel, enabled: Boolean) {
-    saveApiChannel(
-        id = ch.id,
-        name = ch.name,
-        baseUrl = ch.baseUrl,
-        apiKey = "",
-        priority = ch.priority,
-        enabled = enabled,
-        autoFetch = false
-    )
-}
+internal fun NativePulseModel.toggleApiChannel(ch: PulseApiChannel, enabled: Boolean) =
+    saveApiChannel(ch.id, ch.name, ch.baseUrl, "", ch.priority, enabled, autoFetch = false)
 
 internal fun NativePulseModel.testApiChannel(channelId: String) {
     if (ui.testingChannelId != null) return

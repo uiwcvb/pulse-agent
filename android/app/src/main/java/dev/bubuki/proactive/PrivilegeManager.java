@@ -39,6 +39,7 @@ final class PrivilegeManager {
     private final Object probeCoalesceLock = new Object();
     private CompletableFuture<JSONObject> activeProbeFuture;
     private volatile long lastA11yRebindUptime = 0L;
+    private volatile long lastWarmReconnectUptime = 0L;
     private final java.util.concurrent.atomic.AtomicLong reqSeq = new java.util.concurrent.atomic.AtomicLong(1L);
     private final ConcurrentHashMap<String, CompletableFuture<String>> pendingRpcs = new ConcurrentHashMap<>();
     private volatile CompletableFuture<String> handshakeFuture;
@@ -122,9 +123,15 @@ final class PrivilegeManager {
             else if ("wireless_adb".equals(privilegeMode)) engine = "wireless_adb";
             else if (isRoot) engine = "root";
         }
+        boolean recovering;
+        synchronized (probeCoalesceLock) {
+            recovering = (activeProbeFuture != null && !activeProbeFuture.isDone());
+        }
         return new JSONObject()
             .put("root", isRoot)
             .put("privileged", privReady)
+            .put("daemon_ready", daemonReady)
+            .put("recovering", recovering)
             .put("engine", engine)
             .put("privilege_mode", privilegeMode)
             .put("uid", grantedUid)
@@ -140,6 +147,36 @@ final class PrivilegeManager {
             .put("notifications", context.getSystemService(NotificationManager.class).areNotificationsEnabled())
             .put("listener", listener != null && listener.contains(context.getPackageName()))
             .put("diag", lastDiag);
+    }
+
+    /** Non-blocking self-heal on Doze wake / WS reconnect when previously authorized (BUG-2026-12-05-01). */
+    void warmReconnectAsync(String reason) {
+        if (isPrivilegedReady() || ioPool.isShutdown()) return;
+        long now = SystemClock.uptimeMillis();
+        if (lastWarmReconnectUptime != 0L && (now - lastWarmReconnectUptime) < 12_000L) return;
+        synchronized (probeCoalesceLock) {
+            if (activeProbeFuture != null && !activeProbeFuture.isDone()) return;
+        }
+        boolean hadGrant = rootGranted || !"none".equals(privilegeMode);
+        if (!hadGrant) {
+            try {
+                JSONObject saved = SecurePrefs.readFast(context);
+                hadGrant = saved.optBoolean("rootGrantedHint", false)
+                    || !"none".equals(saved.optString("privilegeModeHint", "none"));
+            } catch (Throwable ignored) {}
+        }
+        if (!hadGrant) return;
+        lastWarmReconnectUptime = now;
+        try {
+            ioPool.submit(() -> {
+                try {
+                    if (!isPrivilegedReady()) {
+                        lastDiag = "auto_recover:" + (reason != null ? reason : "wake");
+                        probe();
+                    }
+                } catch (Throwable ignored) {}
+            });
+        } catch (RejectedExecutionException ignored) {}
     }
 
     private String readStreamBounded(final InputStream is) {

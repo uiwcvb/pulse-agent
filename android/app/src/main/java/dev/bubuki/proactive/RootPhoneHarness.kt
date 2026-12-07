@@ -274,6 +274,7 @@ object RootPhoneHarness {
         }
         val appCtx = base.applicationContext
         lastActivityElapsed = SystemClock.elapsedRealtime()
+        privilege?.warmReconnectAsync("screen_wake")
         val cur = state.value
         val curDisp = runCatching { JSONObject(cur.display).optInt("displayId", -1) }.getOrDefault(-1)
         if (cur.displayCreated || curDisp > 0) {
@@ -365,6 +366,11 @@ object RootPhoneHarness {
     }
 
     @JvmStatic fun deviceInfo(base: Context): JSONObject = buildDeviceInfo(base)
+
+    @JvmStatic fun warmPrivilegeAsync(base: Context, reason: String) {
+        initialize(base)
+        privilege?.warmReconnectAsync(reason)
+    }
 
     @JvmStatic fun status(base: Context): JSONObject {
         initialize(base); val current = state.value
@@ -674,38 +680,7 @@ object RootPhoneHarness {
             if (input.has("ref") || input.has("target") || input.has("id") || input.has("resource_id")) {
                 return executeTypeNodeAction(input, currentDisplay, dispW, dispH)
             }
-            if (currentDisplay <= 0) throw Exception("虚拟屏尚未启动任何应用 (display_not_created)，请先调用 launch 打开目标应用")
-            val txt = input.optString("text", input.optString("value", ""))
-            val clear = input.optBoolean("clear", false)
-            if (!clear && txt.isEmpty()) {
-                return JSONObject().put("uid", 0).put("ok", false).put("error", "text 操作需要提供要输入的 text 或设置 clear=true")
-            }
-            val pasteRes = privilege!!.execute(
-                JSONObject()
-                    .put("op", "text")
-                    .put("display_id", currentDisplay)
-                    .put("text", txt)
-                    .put("clear", clear)
-            )
-            if (input.optBoolean("submit", false) || input.optBoolean("press_enter", false) || input.optBoolean("send", false)) {
-                Thread.sleep(160L)
-                privilege!!.execute(JSONObject().put("op", "key").put("display_id", currentDisplay).put("key", "enter"))
-            }
-            val skipTree = input.optBoolean("skip_tree", false) || input.optBoolean("pure_vision", false)
-            if (!skipTree && !input.optBoolean("manual", false)) {
-                val afterTree = readUiTreeForDisplay(currentDisplay, dispW, dispH, forceRefresh = true, waitMs = 350L)
-                val summary = afterTree.optString("summary", "")
-                val pHash = afterTree.optString("treeHash", "")
-                state.update { it.copy(lastTreeSummary = summary) }
-                pasteRes.put("package", afterTree.optString("package", "unknown"))
-                    .put("treeHash", pHash).put("tree_hash", pHash)
-                    .put("nodeCount", afterTree.optInt("nodeCount", 0))
-                    .put("ui_tree", summary)
-            }
-            if (!input.optBoolean("manual", false)) {
-                attachLatestDisplayFrame(pasteRes, currentDisplay)
-            }
-            return pasteRes
+            return executeDirectTextAction(input, currentDisplay, dispW, dispH)
         }
         if (operation == "long_press" && !input.has("x") && (input.has("ref") || input.has("text") || input.has("id") || input.has("target"))) {
             resolveLongPressNodeCoords(input, currentDisplay, dispW, dispH)

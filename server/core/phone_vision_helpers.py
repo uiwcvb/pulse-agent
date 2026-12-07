@@ -362,6 +362,26 @@ async def finalize_phone_vision_and_diff(
             '请勿重复盲点同一位置，先用 zoom 放大核对目标或检查是否被系统弹窗阻断。'
         )
 
+    # Guardrail for BUG-2026-12-04-02 (honest typed verification) & BUG-2026-12-07-04 (honest swipe verification)
+    if op in ('tap_and_type', 'type_node', 'text') and not res.get('error'):
+        req_txt = str(args.get('text') or args.get('value') or '').strip()
+        tree_str = str(res.get('ui_tree') or '')
+        txt_visible = bool(req_txt and (req_txt in tree_str or (len(req_txt) >= 4 and req_txt[:4] in tree_str)))
+        if req_txt and not txt_visible and res.get('ui_changed') is False and (diff_val is not None and diff_val < 0.08):
+            res['typed_verified'] = False
+            res['typed'] = False
+            res['warning'] = (
+                f'⚠️ 输入事件已派发但界面与节点树均无变化 (frame_diff_pct={diff_val}%)，输入框可能为自绘控件未接住 IME/粘贴；'
+                '请勿假定输入成功，可尝试换坐标重新聚焦或改用 shell / 历史搜索词 / 交由主人输入。'
+            )
+    elif op == 'swipe' and not res.get('error'):
+        if res.get('ui_changed') is False and (diff_val is not None and diff_val < 0.08):
+            res['swiped_effective'] = False
+            res['warning'] = (
+                f'⚠️ 滑动后画面零变化 (frame_diff_pct={diff_val}%)，可能已触底/顶或该区域不响应此滑动轨迹；'
+                '如需强制滑动可调整起止坐标或用 shell `input -d <displayId> swipe ...`。'
+            )
+
     if hasattr(node_st, 'recent_empty_taps'):
         if final_cnt_safe > 0 or not is_tap_like or nx_t is None or ny_t is None:
             if final_cnt_safe > 0:

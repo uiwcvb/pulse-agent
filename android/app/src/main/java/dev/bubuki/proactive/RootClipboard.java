@@ -59,12 +59,20 @@ final class RootClipboard {
         try(BufferedReader in=new BufferedReader(new InputStreamReader(broker.getInputStream(),StandardCharsets.UTF_8));BufferedWriter out=new BufferedWriter(new OutputStreamWriter(broker.getOutputStream(),StandardCharsets.UTF_8))){
             out.write(new JSONObject().put("op","paste").put("text",text).toString()+"\n");out.flush();line(in);
             try{
-                if (DisplayInputHelper.injectKey(displayId, android.view.KeyEvent.KEYCODE_PASTE)) {
-                    try{Thread.sleep(60L);}catch(InterruptedException ignored){}
-                } else {
-                    DisplayInputHelper.checkedInputShell("input","-d",String.valueOf(displayId),"keyevent","279");
-                    try{Thread.sleep(240L);}catch(InterruptedException ignored){}
+                boolean pasted = DisplayInputHelper.injectKey(displayId, android.view.KeyEvent.KEYCODE_PASTE);
+                if (!pasted) {
+                    try {
+                        DisplayInputHelper.checkedInputShell("input", "-d", String.valueOf(displayId), "keyevent", "279");
+                        pasted = true;
+                    } catch (Throwable ignored) {}
                 }
+                if (!pasted) {
+                    DisplayInputHelper.injectCtrlV(displayId);
+                } else {
+                    // Self-drawn IME boxes (e.g. Douyin/Xiaohongshu) often ignore KEYCODE_PASTE (279) and accept Ctrl+V.
+                    try { Thread.sleep(80L); } catch (InterruptedException ignored) {}
+                }
+                try { Thread.sleep(180L); } catch (InterruptedException ignored) {}
             }
             finally{out.write("restore\n");out.flush();line(in);}
         }finally{if(broker.isAlive())broker.destroy();}

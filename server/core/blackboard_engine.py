@@ -405,10 +405,14 @@ class BlackboardEngine:
                     'ok': False,
                     'error': 'watch 条件挂载失败：请提供有效的 watch 命令/URL/文件路径（如 watch="curl -s ...", trigger_value="...", watch_interval_sec=60）',
                 }
-            if (action == 'schedule' or bool(args.get('alarm') or args.get('ring_alarm'))) and due_at <= now and not watch_cfg:
+            has_explicit_time_arg = any(
+                args.get(k) not in (None, '', 0)
+                for k in ('when', 'run_at', 'at', 'due_iso', 'scheduled_due_iso', 'due_at', 'trigger_at', 'delay_minutes', 'delay_seconds', 'at_time', 'daily_time', 'interval_hours', 'cron_expr')
+            )
+            if (action == 'schedule' or bool(args.get('alarm') or args.get('ring_alarm')) or has_explicit_time_arg) and due_at <= now and not watch_cfg:
                 return {
                     'ok': False,
-                    'error': '定时任务/闹钟必须提供有效的未来时间参数（when / run_at / delay_minutes / delay_seconds / at_time / daily_time / cron_expr），且必须晚于当前时间',
+                    'error': '定时任务/闹钟必须提供有效的未来时间参数（when / run_at / due_iso / delay_minutes / delay_seconds / at_time / daily_time / cron_expr），且必须晚于当前时间',
                 }
             exec_action = str(args.get('exec_action') or '').strip().lower()
             if not exec_action and (args.get('ring_alarm') or args.get('alarm')):

@@ -91,9 +91,12 @@ class PhoneControllerMixin:
             return {
                 'ok': False,
                 'offline': True,
+                'failure_kind': 'offline_fast_fail',
+                'elapsed_ms': 0,
                 'op': op,
                 'error': '手机端当前未在线，请确认手机 App 已配对并保持连接（0ms 快速失败，未阻塞等待）',
             }
+        t0_rpc = time.perf_counter()
         bot_id = self.bot_context.get()
         cur_src = normalize_node_source(
             args.get('source') if args.get('source') in ('phone', 'phone2', '安卓一', '安卓二') else (self.source_context.get() or 'phone')
@@ -119,8 +122,10 @@ class PhoneControllerMixin:
             return {
                 'ok': False,
                 'timed_out': True,
+                'failure_kind': 'rpc_timeout_reconnecting',
+                'elapsed_ms': int(round((time.perf_counter() - t0_rpc) * 1000)),
                 'op': op,
-                'error': '手机端在超时时间内未返回执行结果或界面内容（操作未确认完成，严禁假设成功；请重试或确认手机端 App 在线）',
+                'error': '手机端已在线但超时未返回（可能处于息屏深睡唤醒或 Root 守护进程握手重建中；操作未确认完成，请稍候再查 status）',
             }
         finally:
             self.phone_pending.pop(req_id, None)

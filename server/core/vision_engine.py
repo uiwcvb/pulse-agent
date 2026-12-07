@@ -14,6 +14,58 @@ import io
 import re
 from pathlib import Path
 
+_KNOWN_NON_VISION_TOKENS = (
+    'deepseek-chat', 'deepseek-reasoner', 'deepseek-v3', 'deepseek-r1', 'deepseek-coder',
+    'o1-mini', 'o3-mini', 'mistral-small', 'codestral', 'devstral',
+    'qwen-turbo', 'qwen-plus', 'qwen-max', 'qwen2.5-coder', 'qwen3-coder',
+    'glm-4-air', 'glm-4-flash', 'glm-4-long',
+)
+_KNOWN_VISION_TOKENS = ('vl', 'vision', 'omni', '4o', '4.1', 'gemini', 'claude', 'pixtral', 'mistral-large', 'deepseek-v4', 'grok-2-vision', 'grok-4', 'gpt-5', 'qvq', 'minicpm-v')
+
+
+def is_model_vision_capable(model_name: str, cfg: object | None = None) -> bool:
+    """Conservatively detect known text-only models (BUG-2026-12-07-01).
+    Defaults to True for unknown/modern multimodal models; returns False only when explicitly
+    configured or matching known text-only model families without vision qualifiers.
+    """
+    if cfg is not None:
+        explicit = getattr(cfg, 'main_model_vision', None)
+        if explicit is False:
+            return False
+        if explicit is True:
+            return True
+    m = str(model_name or '').strip().lower()
+    if not m:
+        return True
+    if '/' in m:
+        m = m.rsplit('/', 1)[-1]
+    if any(vt in m for vt in _KNOWN_VISION_TOKENS):
+        return True
+    if any(nvt in m for nvt in _KNOWN_NON_VISION_TOKENS):
+        return False
+    return True
+
+
+def build_non_vision_image_hint(model_name: str, saved_path: str = '') -> str:
+    loc = f'（已保存至 `{saved_path}`）' if saved_path else ''
+    return (
+        f'当前主模型 `{model_name or "text-only"}` 不支持直接读图，本步截图{loc}未附带进本次请求以避免接口报错。'
+        '如需查看画面内容、核对控件或读取坐标，请自行决定是否调用 `subtask` 派一个带视觉能力的子任务代读该截图；'
+        '若纯文本字段已足够判断，可直接忽略本提示继续执行。'
+    )
+
+
+def apply_non_vision_image_guard(res: dict, model_name: str, vision_capable: bool) -> bool:
+    """Attach `_image_attached=True` when vision-capable; otherwise record neutral `_vision_hint` and return False."""
+    if vision_capable:
+        res['_image_attached'] = True
+        return True
+    saved_p = str(res.get('saved_screenshot') or res.get('chat_image_url') or '')
+    res['_image_attached'] = False
+    res['vision_skipped_non_vision_model'] = True
+    res['_vision_hint'] = build_non_vision_image_hint(model_name, saved_p)
+    return False
+
 
 def detect_image_mime(raw_bytes: bytes | None, fallback: str = 'image/jpeg') -> str:
     """Detect real image MIME strictly from magic bytes (never trust file extension)."""

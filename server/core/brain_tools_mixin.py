@@ -622,12 +622,13 @@ class BrainToolsMixin(StreamPublisherMixin):
                             keep_turn = bool(result.pop('_keep_in_turn', False))
                             f_hash = str(result.get('frame_hash') or '')
                             if mm_b64:
-                                result['_image_attached'] = True
-                                frame_item = {'b64': mm_b64, 'mime': mm_mime, 'caption': mm_cap, 'frame_hash': f_hash, 'step': len(trace) + 1}
-                                if keep_turn:
-                                    persistent_turn_mm_frames.append(frame_item)
-                                else:
-                                    if rolling_vision_frames and f_hash and rolling_vision_frames[-1].get('frame_hash') == f_hash:
+                                from core.vision_engine import apply_non_vision_image_guard
+                                bot_m = str((self._bot(bot_id) or {}).get('model') or self.store.config.effective_model(big=True) or '')
+                                if apply_non_vision_image_guard(result, bot_m, self._is_current_bot_vision_capable(bot_id)):
+                                    frame_item = {'b64': mm_b64, 'mime': mm_mime, 'caption': mm_cap, 'frame_hash': f_hash, 'step': len(trace) + 1}
+                                    if keep_turn:
+                                        persistent_turn_mm_frames.append(frame_item)
+                                    elif rolling_vision_frames and f_hash and rolling_vision_frames[-1].get('frame_hash') == f_hash:
                                         rolling_vision_frames[-1] = frame_item
                                     else:
                                         rolling_vision_frames.append(frame_item)

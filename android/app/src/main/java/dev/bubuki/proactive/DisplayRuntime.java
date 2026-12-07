@@ -503,11 +503,22 @@ final class DisplayRuntime {
             int duration = cmd.optInt("duration_ms", 220);
             if (duration < 40 || duration > 2500) throw new Exception("滑动时长须为 40–2500 ms");
             onBeforeVirtualInteraction(id);
-            if (!DisplayInputHelper.injectSwipe(inputHandler, this::scheduleFrameProcess, id, x1, y1, x2, y2, duration)) {
+            String swipeMethod = "input_shell_swipe";
+            boolean shellSwipeOk = false;
+            try {
                 DisplayInputHelper.checkedInputShell("input", "-d", String.valueOf(id), "swipe", String.valueOf(x1), String.valueOf(y1), String.valueOf(x2), String.valueOf(y2), String.valueOf(duration));
+                shellSwipeOk = true;
+            } catch (Throwable ignored) {}
+            if (!shellSwipeOk) {
+                swipeMethod = "inject_swipe_sync";
+                if (!DisplayInputHelper.injectSwipe(inputHandler, this::scheduleFrameProcess, id, x1, y1, x2, y2, duration)) {
+                    throw new Exception("虚拟屏滑动注入失败 (displayId=" + id + ")");
+                }
             }
+            try { Thread.sleep(140L); } catch (InterruptedException ignored) {}
+            scheduleFrameProcess();
             scheduleEscapeContainment(id);
-            return state().put("swiped", true).put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2);
+            return state().put("swiped", true).put("method", swipeMethod).put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2);
         } else if (op.equals("text")) {
             int id = requireDisplay();
             checkTarget(cmd, id);

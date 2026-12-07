@@ -580,7 +580,7 @@ public class AgentForegroundService extends Service {
             return;
         }
         try{NativePulseModel.dispatchRealtimeEvent(event);}catch(Exception ignored){}
-        if(type.equals("connected")){connected=true;retrySeconds=2;lastDisconnectReason="已握手连通";snoozeUntil=event.optLong("snooze_until")*1000;refreshHealth("CONNECTED");try{NativePulseModel.syncOnReconnect();}catch(Exception ignored){}}
+        if(type.equals("connected")){connected=true;retrySeconds=2;lastDisconnectReason="已握手连通";snoozeUntil=event.optLong("snooze_until")*1000;refreshHealth("CONNECTED");try{NativePulseModel.syncOnReconnect();}catch(Exception ignored){} safeExecute(io,()->{try{RootPhoneHarness.warmPrivilegeAsync(AgentForegroundService.this,"ws_connected");}catch(Throwable ignored){}});}
         if(type.equals("pong")){
             lastPcOnline=event.optBoolean("dsh_online",false);
             long sentTs=Math.max(lastIdlePingSentMs,lastManualProbeSentMs);

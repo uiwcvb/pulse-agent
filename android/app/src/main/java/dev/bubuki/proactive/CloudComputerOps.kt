@@ -8,6 +8,8 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -80,6 +82,53 @@ internal fun NativePulseModel.setCloudDesktopTab(tab: String) {
 
 internal fun NativePulseModel.setCloudDesktopFullscreen(full: Boolean) {
     ui = ui.copy(cloudDesktopFullscreen = full)
+}
+
+internal fun NativePulseModel.cloudDesktopDrag(
+    normX1: Float,
+    normY1: Float,
+    normX2: Float,
+    normY2: Float,
+    durationMs: Int = 420
+) {
+    val cx1 = normX1.coerceIn(0f, 1f)
+    val cy1 = normY1.coerceIn(0f, 1f)
+    val cx2 = normX2.coerceIn(0f, 1f)
+    val cy2 = normY2.coerceIn(0f, 1f)
+    val x1 = (cx1 * 1279f).toInt()
+    val y1 = (cy1 * 799f).toInt()
+    val x2 = (cx2 * 1279f).toInt()
+    val y2 = (cy2 * 799f).toInt()
+    val clampedDur = durationMs.coerceIn(180, 2600)
+    val needAutoTakeover = !ui.cloudDesktopUserControl
+    ui = ui.copy(
+        cloudDesktopTapNorm = cx2 to cy2,
+        cloudDesktopUserControl = true
+    )
+    scope.launch {
+        try {
+            if (needAutoTakeover) {
+                runCatching { request("POST", "/api/computer/takeover") }
+            }
+            val payload = JSONObject()
+                .put("kind", "drag")
+                .put("x", x1)
+                .put("y", y1)
+                .put("x2", x2)
+                .put("y2", y2)
+                .put("duration_ms", clampedDur)
+                .put("include_frame", true)
+            val res = request("POST", "/api/computer/input", payload)
+            applyCloudDesktopPacket(res)
+            val hasImg = res.optString("image").isNotBlank() || res.optString("frame").isNotBlank() || res.optString("screenshot").isNotBlank()
+            if (!hasImg) refreshCloudDesktopFrame(forceFull = true)
+        } catch (err: Exception) {
+            toast("云电脑拖拽失败：${err.message?.take(60) ?: "请检查网络"}")
+        } finally {
+            delay(260)
+            ui = ui.copy(cloudDesktopTapNorm = null)
+        }
+    }
 }
 
 internal suspend fun NativePulseModel.fetchCloudTerminal(session: String = "agent", lines: Int = 220): CloudTerminalState {

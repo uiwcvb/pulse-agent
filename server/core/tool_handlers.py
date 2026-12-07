@@ -821,7 +821,7 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
         if act == 'alarm':
             has_when = any(
                 eff.get(k) not in (None, '', 0)
-                for k in ('when', 'run_at', 'at', 'delay_minutes', 'delay_seconds', 'at_time', 'daily_time', 'interval_hours', 'cron_expr')
+                for k in ('when', 'run_at', 'at', 'due_iso', 'scheduled_due_iso', 'due_at', 'trigger_at', 'delay_minutes', 'delay_seconds', 'at_time', 'daily_time', 'interval_hours', 'cron_expr')
             )
             if not has_when:
                 return await self._tool_emergency_alarm({

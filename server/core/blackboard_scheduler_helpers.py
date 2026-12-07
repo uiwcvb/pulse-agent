@@ -110,8 +110,21 @@ def parse_due_timestamp(args: dict, now: float) -> tuple[float, dict]:
         sched_meta['cron_expr'] = cron_raw
         return due_cron, sched_meta
 
-    when_field = next((k for k in ('when', 'run_at', 'at') if args.get(k) not in (None, '')), None)
-    when_raw = str(args.get(when_field) or '').strip() if when_field else ''
+    when_field = next(
+        (k for k in ('when', 'run_at', 'at', 'due_iso', 'scheduled_due_iso', 'trigger_at', 'due_at') if args.get(k) not in (None, '', 0)),
+        None,
+    )
+    raw_when_val = args.get(when_field) if when_field else None
+    if when_field == 'due_at' and isinstance(raw_when_val, (int, float)):
+        ts_num = float(raw_when_val)
+        if ts_num > 1e12:
+            ts_num /= 1000.0
+        if ts_num <= now:
+            raise ValueError(f'定时时间 due_at={raw_when_val!r} 早于或等于当前时间，请提供未来时间')
+        sched_meta['kind'] = 'alarm'
+        sched_meta['when'] = dt.datetime.fromtimestamp(ts_num, TZ).isoformat(timespec='seconds')
+        return ts_num, sched_meta
+    when_raw = str(raw_when_val or '').strip() if when_field else ''
     eff_args = dict(args)
     has_other_sched = any(args.get(k) not in (None, '', 0) for k in ('delay_seconds', 'delay_minutes', 'at_time', 'daily_time', 'interval_hours'))
     if when_raw and not has_other_sched:

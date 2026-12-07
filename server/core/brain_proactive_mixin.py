@@ -14,8 +14,18 @@ logger = logging.getLogger(__name__)
 
 
 class BrainProactiveMixin:
-    def _is_current_bot_vision_capable(self) -> bool:
-        return True
+    def _is_current_bot_vision_capable(self, bot_id: str | None = None) -> bool:
+        from core.vision_engine import is_model_vision_capable
+        cfg = getattr(getattr(self, 'store', None), 'config', None)
+        eff_model = ''
+        try:
+            bid = bot_id or (self.bot_context.get() if hasattr(self, 'bot_context') else 'companion')
+            if cfg is not None:
+                bot_obj = self._bot(bid) if hasattr(self, '_bot') else None
+                eff_model = str((bot_obj or {}).get('model') or cfg.effective_model(big=True) or cfg.effective_model(big=False) or '')
+        except Exception:
+            eff_model = ''
+        return is_model_vision_capable(eff_model, cfg)
 
     async def _tool_stay_silent(self, args: dict) -> dict:
         reason = str((args or {}).get('reason') or (args or {}).get('summary') or (args or {}).get('text') or '当前无重要新情况，保持沉默不打扰用户').strip()[:300]
@@ -472,6 +482,26 @@ class BrainProactiveMixin:
                 if s['snooze_until'] > now: continue
                 has_api = bool((c.effective_api_key(big=True) or c.effective_api_key(big=False)) and (c.effective_model(big=True) or c.effective_model(big=False)))
                 from core.turn_ledger import TurnLedgerManager
+                # 1.9 Stalled-catchup watchdog (runs even if lock is busy): alert once if an enabled routine stalls >= 30m!
+                for r_chk in s['routines']:
+                    if not isinstance(r_chk, dict) or not r_chk.get('enabled', True):
+                        continue
+                    nxt_chk = float(r_chk.get('next_run') or 0)
+                    if nxt_chk <= 0:
+                        continue
+                    ov_chk = now - nxt_chk
+                    if ov_chk >= 1800.0 and float(r_chk.get('catchup_warned_due') or 0) != nxt_chk:
+                        r_chk['catchup_warned_due'] = nxt_chk
+                        r_chk['last_status'] = 'stalled_catchup'
+                        self.store.save()
+                        chk_bot = r_chk.get('bot_id', 'companion')
+                        chk_due_bj = self._fmt_bj(nxt_chk)
+                        chk_goal = str(r_chk.get('goal') or '')[:55]
+                        with contextlib.suppress(Exception):
+                            await self.emit(
+                                f'⏰ [定时例程滞留告警] 例程「{chk_goal}」原定 {chk_due_bj} 触发，已滞留 {int(ov_chk // 60)} 分钟未执行（id={r_chk.get("id", "")}，可能因前台长任务占用或引擎阻塞，待恢复/可重排）。',
+                                'error', track=False, bot_id=chk_bot, source='phone',
+                            )
                 # 2. Fire due routines per-bot with 4h missed-run catch-up, quiet-hour deferral, exponential skip backoff & circuit breaker!
                 if not self.lock.locked():
                     from core.curiosity_engine import (
@@ -527,11 +557,18 @@ class BrainProactiveMixin:
                             TurnLedgerManager.append_run_log(self.store, {'kind': 'routine', 'task_id': r.get('id', ''), 'bot_id': r_bot, 'goal': str(r.get('goal') or '')[:120], 'status': 'expired_skip', 'late_seconds': int(overdue_sec), 'next_run_bj': r['next_run_bj'], 'ts': now_iso()})
                             if skips <= 2 or skips % 5 == 0:
                                 self.vault.append_work_log(f"[定时例行过期顺延 x{skips}] {r.get('id')} 原定 {orig_due_bj}（已超窗 {int(overdue_sec // 60)} 分钟），已推进 next_run -> {r['next_run_bj']}")
+                                with contextlib.suppress(Exception):
+                                    await self.emit(
+                                        f'⏰ [定时例程超窗顺延告警] 例程「{str(r.get("goal") or "")[:55]}」原定 {orig_due_bj} 触发，因滞留超窗 {int(overdue_sec // 60)} 分钟未能执行，已自动顺延至 {r["next_run_bj"]}。',
+                                        'error', track=False, bot_id=r_bot, source='phone',
+                                    )
+                            r.pop('catchup_warned_due', None)
                             self.store.save()
                             continue
                         is_late = overdue_sec >= 120.0
                         r['last_run'] = now
                         r['consecutive_skips'] = 0
+                        r.pop('catchup_warned_due', None)
                         r['next_run'] = self._compute_next_routine_run(r, now + 2)
                         r['next_run_bj'] = self._fmt_bj(r['next_run'])
                         r['last_late_seconds'] = int(overdue_sec)
@@ -549,6 +586,8 @@ class BrainProactiveMixin:
                                     self.run_scheduled(eff_goal, bot_id=r_bot, label=r_label + ('·补跑' if is_late else '')),
                                     timeout=600.0,
                                 )
+                                if isinstance(rt_res, dict) and (rt_res.get('ok') is False or str(rt_res.get('error') or '').strip()):
+                                    raise RuntimeError(str(rt_res.get('error') or '例程返回失败状态'))
                                 rt_silent = bool(isinstance(rt_res, dict) and rt_res.get('silent'))
                                 r['last_status'] = 'silent' if rt_silent else ('late_ok' if is_late else 'ok')
                                 r['last_error'] = ''

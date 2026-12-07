@@ -401,7 +401,7 @@ class CloudDesktop(DesktopBrowserMixin):
         nx: int = -1, ny: int = -1, nx2: int = -1, ny2: int = -1,
         grid: str = '', grid2: str = '', ref: str = '', target: str = '', text: str = '',
         command: str = '', script: str = '', key: str = '', direction: str = 'down', amount: int = 3, app: str = '', timeout: int = 35,
-        click: bool = False, clear: bool = False, submit: bool = False, dx: int = 0, dy: int = 0, is_input: bool = False,
+        click: bool = False, clear: bool = False, submit: bool = False, dx: int = 0, dy: int = 0, duration_ms: int = 0, is_input: bool = False,
         skip_dom_sync: bool = False,
     ) -> dict | None:
         env = self._proxy_env()
@@ -597,13 +597,28 @@ class CloudDesktop(DesktopBrowserMixin):
                     px2, py2 = resolve_grid_or_norm_xy(x2, y2, nx=nx2, ny=ny2, grid=grid2, width=WIDTH, height=HEIGHT)
                 except ValueError as exc:
                     return {'ok': False, 'error': str(exc)}
+            # Smooth multi-step human-like drag (BUG-2026-12-04-01: fixes slider CAPTCHAs & user takeover drag)
+            drag_dur_ms = max(180, min(2500, int(duration_ms or 480)))
+            dist_px = ((px2 - px) ** 2 + (py2 - py) ** 2) ** 0.5
+            steps = max(12, min(28, int(dist_px / 18) + 10))
+            step_sleep = max(0.012, min(0.045, (drag_dur_ms / 1000.0) / steps))
             x_ok, x_err = await asyncio.to_thread(run, 'mousemove', '--sync', str(px), str(py), 'mousedown', '1')
             if x_ok:
-                await asyncio.sleep(0.05)
-                x_ok, x_err = await asyncio.to_thread(run, 'mousemove', '--sync', str(px2), str(py2))
+                await asyncio.sleep(0.04)
+                for s_idx in range(1, steps + 1):
+                    t = s_idx / float(steps)
+                    ease = t * t * (3.0 - 2.0 * t)
+                    ix = max(0, min(WIDTH - 1, int(round(px + (px2 - px) * ease))))
+                    iy = max(0, min(HEIGHT - 1, int(round(py + (py2 - py) * ease))))
+                    x_ok, x_err = await asyncio.to_thread(run, 'mousemove', '--sync', str(ix), str(iy))
+                    if not x_ok:
+                        break
+                    await asyncio.sleep(step_sleep)
             if x_ok:
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.06)
                 x_ok, x_err = await asyncio.to_thread(run, 'mouseup', '1')
+            else:
+                await asyncio.to_thread(run, 'mouseup', '1')
             if x_ok:
                 self.last_pointer_xy = (px2, py2)
         elif kind == 'scroll':
@@ -718,7 +733,7 @@ class CloudDesktop(DesktopBrowserMixin):
             self._auto_takeover_for_interactive()
         if self.user_takeover_locked and not is_user:
             return {'ok': False, 'error': '当前云电脑正由用户人工接管中（user_takeover_locked=True），操作已被锁定', 'control': 'user', 'user_takeover_locked': True, 'title': self._active_windows_summary(), 'url': self.current_url}
-        _STEP_INT_DEFS = (('x', 0), ('y', 0), ('x2', 0), ('y2', 0), ('nx', -1), ('ny', -1), ('nx2', -1), ('ny2', -1), ('amount', 3), ('timeout', 35), ('dx', 0), ('dy', 0))
+        _STEP_INT_DEFS = (('x', 0), ('y', 0), ('x2', 0), ('y2', 0), ('nx', -1), ('ny', -1), ('nx2', -1), ('ny2', -1), ('amount', 3), ('timeout', 35), ('dx', 0), ('dy', 0), ('duration_ms', 0))
         _STEP_STR_DEFS = (('grid', ''), ('grid2', ''), ('ref', ''), ('target', ''), ('text', ''), ('command', ''), ('script', ''), ('key', ''), ('direction', 'down'), ('app', ''))
         _STEP_BOOL_DEFS = ('click', 'clear', 'submit', 'is_input')
         async with self.input_lock:

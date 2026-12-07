@@ -330,7 +330,11 @@ class DshBrainAdapter:
                 clean_res.pop('_already_emitted_turn_bubbles', None)
                 clean_res.pop('_final_emitted_msg', None)
                 if mm_b64:
-                    clean_res['_image_attached'] = True
+                    from core.vision_engine import apply_non_vision_image_guard
+                    vis_ok = not hasattr(b, '_is_current_bot_vision_capable') or b._is_current_bot_vision_capable(eff_bot)
+                    bot_m = str((b._bot(eff_bot) or {}).get('model') or b.store.config.effective_model(big=True) or '')
+                    if not apply_non_vision_image_guard(clean_res, bot_m, vis_ok):
+                        mm_b64 = ''
                 if emitted_now_note:
                     clean_res['delivered_immediately'] = True
                     clean_res['note'] = emitted_now_note
@@ -981,17 +985,10 @@ class DshBrainAdapter:
             emit_kind = 'chat'
             if b.hop_depth.get() > 0 and isinstance(deferred_incoming_spec, dict):
                 emit_kind = 'bot_reply'
-                extra.update({
-                    'to_bot_id': deferred_incoming_spec.get('from_bot_id', ''),
-                    'to_bot_name': deferred_incoming_spec.get('from_bot_name', ''),
-                    'to_node': deferred_incoming_spec.get('from_node', ''),
-                    'direction': 'outbound',
-                })
-
+                extra.update(to_bot_id=deferred_incoming_spec.get('from_bot_id', ''), to_bot_name=deferred_incoming_spec.get('from_bot_name', ''), to_node=deferred_incoming_spec.get('from_node', ''), direction='outbound')
             if is_fg_user_turn and hasattr(b, '_touch_cache_keepalive'):
                 b._touch_cache_keepalive(src, bot_id)
-            emitted_final_msg = await b.emit(final_txt, emit_kind, engine='dsh', track=False, **extra)
-            return emitted_final_msg
+            return await b.emit(final_txt, emit_kind, engine='dsh', track=False, **extra)
         except asyncio.CancelledError:
             await self.cancel_turn(bot_id, src)
             return {'stopped': True}

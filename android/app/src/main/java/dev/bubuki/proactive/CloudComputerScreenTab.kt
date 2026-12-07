@@ -37,7 +37,9 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
-    var tapMode by remember { mutableStateOf("click") } // click | double_click | right_click
+    var tapMode by remember { mutableStateOf("click") } // click | drag | double_click | right_click
+    var dragStartNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var dragCurrNorm by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var capsuleExpanded by remember { mutableStateOf(false) }
     var showInputBar by remember { mutableStateOf(false) }
     var inputMode by remember { mutableStateOf("text") } // text | url
@@ -108,6 +110,7 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
                                 val downTime = down.uptimeMillis
                                 var moved = false
                                 var multiTouch = false
+                                var gestureMode = "" // "" | "drag" | "scroll"
                                 var prevPos = downPos
                                 var scrollAccumY = 0f
                                 var prevCentroid = Offset.Zero
@@ -117,12 +120,34 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
                                     val event = awaitPointerEvent()
                                     val active = event.changes.filter { it.pressed }
                                     if (active.isEmpty()) {
-                                        val elapsed = (event.changes.firstOrNull()?.uptimeMillis ?: downTime) - downTime
-                                        if (!moved && !multiTouch) {
-                                            focus.clearFocus()
-                                            val kind = if (elapsed >= 460L) "right_click" else latestTapMode
-                                            mapToNorm(downPos.x, downPos.y)?.let { (nx, ny) ->
-                                                model.cloudDesktopClick(nx, ny, kind)
+                                        val upTime = event.changes.firstOrNull()?.uptimeMillis ?: downTime
+                                        val elapsed = (upTime - downTime).coerceAtLeast(0L)
+                                        if (gestureMode == "drag" && !multiTouch) {
+                                            val startN = mapToNorm(downPos.x, downPos.y)
+                                            val endN = mapToNorm(prevPos.x, prevPos.y)
+                                            dragStartNorm = null
+                                            dragCurrNorm = null
+                                            if (startN != null && endN != null) {
+                                                focus.clearFocus()
+                                                model.cloudDesktopDrag(
+                                                    startN.first, startN.second,
+                                                    endN.first, endN.second,
+                                                    elapsed.coerceIn(220L, 2400L).toInt()
+                                                )
+                                            }
+                                        } else {
+                                            dragStartNorm = null
+                                            dragCurrNorm = null
+                                            if (!moved && !multiTouch) {
+                                                focus.clearFocus()
+                                                val kind = when {
+                                                    elapsed >= 460L -> "right_click"
+                                                    latestTapMode == "drag" -> "click"
+                                                    else -> latestTapMode
+                                                }
+                                                mapToNorm(downPos.x, downPos.y)?.let { (nx, ny) ->
+                                                    model.cloudDesktopClick(nx, ny, kind)
+                                                }
                                             }
                                         }
                                         break
@@ -130,6 +155,9 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
                                     if (active.size >= 2) {
                                         multiTouch = true
                                         moved = true
+                                        gestureMode = ""
+                                        dragStartNorm = null
+                                        dragCurrNorm = null
                                         val p0 = active[0].position
                                         val p1 = active[1].position
                                         val centroid = Offset((p0.x + p1.x) / 2f, (p0.y + p1.y) / 2f)
@@ -149,9 +177,19 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
                                     } else if (!multiTouch) {
                                         val cur = active[0]
                                         val curPos = cur.position
-                                        val dist = hypot((curPos.x - downPos.x).toDouble(), (curPos.y - downPos.y).toDouble()).toFloat()
+                                        val totalDx = curPos.x - downPos.x
+                                        val totalDy = curPos.y - downPos.y
+                                        val dist = hypot(totalDx.toDouble(), totalDy.toDouble()).toFloat()
                                         if (!moved && dist > touchSlop) {
                                             moved = true
+                                            if (latestZoom <= 1.05f) {
+                                                // Explicit drag mode OR horizontal slider gesture (BUG-2026-12-04-01)
+                                                gestureMode = if (latestTapMode == "drag" || abs(totalDx) > abs(totalDy) * 1.35f) "drag" else "scroll"
+                                                if (gestureMode == "drag") {
+                                                    dragStartNorm = mapToNorm(downPos.x, downPos.y)
+                                                    dragCurrNorm = mapToNorm(curPos.x, curPos.y)
+                                                }
+                                            }
                                         }
                                         if (moved) {
                                             val dx = curPos.x - prevPos.x
@@ -161,6 +199,8 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
                                                 val maxPanY = (size.height * (latestZoom - 1f)) / 2f
                                                 panX = (latestPanX + dx).coerceIn(-maxPanX, maxPanX)
                                                 panY = (latestPanY + dy).coerceIn(-maxPanY, maxPanY)
+                                            } else if (gestureMode == "drag") {
+                                                dragCurrNorm = mapToNorm(curPos.x, curPos.y)
                                             } else {
                                                 scrollAccumY += dy
                                                 if (abs(scrollAccumY) >= 56f) {
@@ -179,6 +219,23 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
                             }
                         }
                 )
+                val dStart = dragStartNorm
+                val dCurr = dragCurrNorm
+                if (dStart != null && dCurr != null) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val fAspect = frame.width.toFloat() / frame.height.coerceAtLeast(1).toFloat()
+                        val sAspect = size.width / size.height.coerceAtLeast(1f)
+                        val fw = if (sAspect > fAspect) size.height * fAspect else size.width
+                        val fh = if (sAspect > fAspect) size.height else size.width / fAspect
+                        val fx0 = (size.width - fw) / 2f
+                        val fy0 = (size.height - fh) / 2f
+                        val p1 = Offset(fx0 + fw * dStart.first, fy0 + fh * dStart.second)
+                        val p2 = Offset(fx0 + fw * dCurr.first, fy0 + fh * dCurr.second)
+                        drawLine(color = Color(0xCC38BDF8), start = p1, end = p2, strokeWidth = 5f, cap = StrokeCap.Round)
+                        drawCircle(color = Color.White, radius = 9f, center = p1)
+                        drawCircle(color = Color(0xFF38BDF8), radius = 12f, center = p2)
+                    }
+                }
                 s.cloudDesktopTapNorm?.let { (nx, ny) ->
                     Box(
                         Modifier.offset(x = offX + fitW * nx - 7.dp, y = offY + fitH * ny - 7.dp).size(14.dp)
@@ -320,19 +377,22 @@ internal fun CloudComputerScreenTab(model: NativePulseModel, modifier: Modifier 
                     )
                     Text(
                         when (tapMode) {
+                            "drag" -> "拖拽"
                             "double_click" -> "双击"
                             "right_click" -> "右键"
                             else -> "左键"
                         },
-                        Modifier.clip(CircleShape).background(Color(0x24FFFFFF))
+                        Modifier.clip(CircleShape).background(if (tapMode == "drag") c.accent else Color(0x24FFFFFF))
                             .iosPressScale(0.94f) {
                                 tapMode = when (tapMode) {
-                                    "click" -> "double_click"
+                                    "click" -> "drag"
+                                    "drag" -> "double_click"
                                     "double_click" -> "right_click"
                                     else -> "click"
                                 }
                             }.padding(horizontal = 9.dp, vertical = 5.dp),
-                        color = Color.White, fontSize = 11.5.sp
+                        color = if (tapMode == "drag") c.userInk else Color.White, fontSize = 11.5.sp,
+                        fontWeight = if (tapMode == "drag") FontWeight.SemiBold else FontWeight.Normal
                     )
                     Box(
                         Modifier.size(30.dp).clip(CircleShape).background(Color(0x24FFFFFF))

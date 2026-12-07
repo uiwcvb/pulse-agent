@@ -44,6 +44,7 @@ class InputAction(BaseModel):
     submit: bool = False
     dx: int = Field(0, ge=-4096, le=4096)
     dy: int = Field(0, ge=-4096, le=4096)
+    duration_ms: int = Field(0, ge=0, le=3000)
     is_input: bool = False
     steps: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     include_frame: bool = True
