@@ -180,7 +180,7 @@ async def _notify_parent_bot_only(
 
     async def _deliver_parent_wakeup() -> None:
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(3):
             hop_tok = brain.wake_hop_context.set(1) if hasattr(brain, 'wake_hop_context') else None
             try:
                 async with brain._get_bot_lock(parent_bot_id, parent_source):
@@ -203,14 +203,24 @@ async def _notify_parent_bot_only(
             except Exception as exc:
                 last_exc = exc
                 logger.warning('Parent callback attempt %d failed for subtask %s -> %s: %s', attempt + 1, task_id, parent_bot_id, exc)
-                if attempt == 0:
-                    await asyncio.sleep(2.0)
+                if attempt < 2:
+                    await asyncio.sleep(2.0 * (attempt + 1))
             finally:
                 if hop_tok is not None and hasattr(brain, 'wake_hop_context'):
                     brain.wake_hop_context.reset(hop_tok)
         if last_exc is not None:
             logger.error('Parent callback exhausted for subtask %s -> %s: %s', task_id, parent_bot_id, last_exc)
 
+    if hasattr(brain, 'is_node_bot_busy') and brain.is_node_bot_busy(parent_bot_id, parent_source) and hasattr(brain, 'clock_wheel'):
+        brain.clock_wheel.enqueue_urgent_interrupt(
+            parent_bot_id,
+            parent_source,
+            prompt,
+            item_id=f'subcb-{task_id}',
+            kind='subtask',
+            fallback_coro_factory=_deliver_parent_wakeup,
+        )
+        return
     await _deliver_parent_wakeup()
 
 

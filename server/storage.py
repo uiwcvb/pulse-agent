@@ -584,6 +584,28 @@ class Store:
                         pend.pop(pid_k, None)
                         changed = True
 
+            # Prune old completed/closed blackboard posts (>14d, keep all open + recent 80 closed) to cut save amplification
+            bb_posts = self.state.get('blackboard_posts')
+            if isinstance(bb_posts, list) and len(bb_posts) > 80:
+                cutoff_bb = now_ts - 14 * 86400.0
+                active_bb = [p for p in bb_posts if isinstance(p, dict) and str(p.get('status') or 'open').lower() not in ('completed', 'done', 'closed', 'cancelled', 'expired')]
+                closed_bb = [p for p in bb_posts if isinstance(p, dict) and str(p.get('status') or 'open').lower() in ('completed', 'done', 'closed', 'cancelled', 'expired') and float(p.get('updated_at') or p.get('created_at') or 0) >= cutoff_bb][-80:]
+                new_bb = active_bb + closed_bb
+                if len(new_bb) != len(bb_posts):
+                    self.state['blackboard_posts'] = new_bb
+                    changed = True
+
+            # Prune stale DSH sidecar attachment cache older than 14 days (prevents hundreds-MB unbounded growth)
+            att_dir = self.root / 'dsh_sessions' / 'attachments'
+            if att_dir.is_dir():
+                cutoff_att = now_ts - 14 * 86400.0
+                for af in att_dir.iterdir():
+                    try:
+                        if af.is_file() and af.stat().st_mtime < cutoff_att:
+                            af.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
             # Keep cached_vault_context intact across normal restarts so prefix KV cache stays 98%+ locked;
             # drop it only when explicit storage GC (drop_caches=True) runs.
             if drop_caches and 'cached_vault_context' in self.state:

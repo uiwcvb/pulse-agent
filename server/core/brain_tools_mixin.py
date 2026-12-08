@@ -1,7 +1,9 @@
 from __future__ import annotations
-import asyncio, contextlib, json, re, secrets, time
+import asyncio, contextlib, json, logging, re, secrets, time
 from typing import Any
 from assistants import get_assistant
+
+logger = logging.getLogger(__name__)
 from core.canonical_tool_handlers import build_pc_fs_rpc_payload, stage_and_execute_send_file, stage_and_execute_send_image
 from core.prompt_guards import (
     BAIKE_CALIBRATION_TAIL,
@@ -148,6 +150,10 @@ class BrainToolsMixin(StreamPublisherMixin):
                     defer_post_turn_compact = True
                 active_msg_id = str(m.get('id') or '') if isinstance(m, dict) else ''
                 messages, available_tools, allowed, calibration_tail = await self._build_turn_messages_and_tools(bot_id, src, bot, active_msg_id=active_msg_id)
+                if isinstance(pre_recorded_user_msg, dict) and pre_recorded_user_msg.get('kind') == 'bot_message':
+                    tail_txt = str((messages[-1].get('content') if messages else '') or '')
+                    if not messages or messages[-1].get('role') != 'user' or str(text or '').strip()[:80] not in tail_txt:
+                        messages.append({'role': 'user', 'content': str(text or '')})
                 if hasattr(self, '_inject_auto_vector_recall_into_exec'):
                     self._inject_auto_vector_recall_into_exec(my_exec, src, bot_id)
                 raw_trim_u = str(text or '').strip()
@@ -881,6 +887,33 @@ class BrainToolsMixin(StreamPublisherMixin):
                     self.thought_prefix_var.reset(thought_prefix_token)
                 self.stream_prefix_var.reset(prefix_token)
                 self.turn_id_var.reset(turn_token)
+                # Relay any background/subtask/timer/blackboard wakeups queued while this turn was busy
+                if not getattr(self, '_closing', False) and hasattr(self, 'urgent_interrupts_by_node_bot'):
+                    queued_wakes = [
+                        it for it in (self.urgent_interrupts_by_node_bot.pop(nb_turn_key, []) or [])
+                        if isinstance(it, dict) and not it.get('consumed') and str(it.get('prompt') or '').strip()
+                    ]
+                    if queued_wakes:
+                        for it in queued_wakes:
+                            it['consumed'] = True
+                        combined_wake = '\n\n---\n\n'.join(str(it['prompt']).strip() for it in queued_wakes)
+                        wake_id = str(queued_wakes[-1].get('id') or secrets.token_hex(4))
+                        async def _relay_bg_wakeup(bid_w=bot_id, src_w=src, txt_w=combined_wake, wid_w=wake_id):
+                            await asyncio.sleep(0.15)
+                            if getattr(self, '_closing', False):
+                                return
+                            wh_tok = self.wake_hop_context.set(1) if hasattr(self, 'wake_hop_context') else None
+                            try:
+                                await self.chat(
+                                    txt_w, bot_id=bid_w, source=src_w, mode='auto',
+                                    pre_recorded_user_msg={'id': f'bgrelay-{wid_w}', 'role': 'user', 'kind': 'bot_message', 'text': txt_w, 'source': src_w},
+                                )
+                            except Exception as w_exc:
+                                logger.warning('Post-turn background wakeup relay failed (%s:%s): %s', src_w, bid_w, w_exc)
+                            finally:
+                                if wh_tok is not None and hasattr(self, 'wake_hop_context'):
+                                    self.wake_hop_context.reset(wh_tok)
+                        asyncio.create_task(_relay_bg_wakeup())
                 if locals().get('defer_post_turn_compact') and final_msg_for_handoff is not None and not getattr(self, '_closing', False):
                     inflight = getattr(self, '_bg_compact_inflight', None)
                     if inflight is None:

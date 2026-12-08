@@ -307,3 +307,69 @@ def test_probe_6_ws_encrypted_notification_batch_and_ack_roundtrip(tmp_path: Pat
             os.environ.pop('AGENT_TOKEN', None)
         else:
             os.environ['AGENT_TOKEN'] = old_tok
+
+
+def test_probe_8_bg_and_subtask_wakeup_relayed_after_busy_turn(tmp_path: Path):
+    """When a bg_task or subtask finishes while the parent turn is busy (DSH or native),
+    the parent turn's finally block must automatically relay-wake the main conversation."""
+    import asyncio
+    app = create_app(data_dir=tmp_path / 'bg_relay_test', scheduler=False)
+    store = app.state.store
+    brain = app.state.brain
+    store.update_config({'small_brain': {'api_key': 'test-key', 'model': 'deepseek-v4-1-flash-1017'}, 'default_model': 'deepseek-v4-1-flash-1017'})
+
+    seen_prompts: list[str] = []
+
+    async def fake_complete(messages, tools=None, big=False):
+        last_txt = str((messages[-1] if messages else {}).get('content') or '')
+        seen_prompts.append(last_txt)
+        if len(seen_prompts) == 1:
+            # While turn 1 is still busy, simulate a background task finishing and queueing an urgent interrupt
+            brain.clock_wheel.enqueue_urgent_interrupt(
+                'companion', 'phone',
+                '⚙️ [后台任务 `bg-99` 已结束 (exit=0)]\n尾部输出：BUILD_OK_RELAY_TOKEN',
+                item_id='bg-99', kind='bg_task',
+            )
+            return {'role': 'assistant', 'content': '好的，后台任务已启动喵。'}
+        return {'role': 'assistant', 'content': '收到，后台任务 bg-99 已跑通（BUILD_OK_RELAY_TOKEN）！'}
+
+    brain.complete = fake_complete
+
+    async def _run():
+        await brain.chat('帮我跑个后台任务', bot_id='companion', source='phone')
+        for _ in range(30):
+            if len(seen_prompts) >= 2:
+                break
+            await asyncio.sleep(0.1)
+
+    asyncio.run(_run())
+    assert len(seen_prompts) >= 2, f'Expected auto wakeup relay turn, got prompts={seen_prompts}'
+    assert 'BUILD_OK_RELAY_TOKEN' in seen_prompts[1]
+
+
+def test_probe_9_storage_maintenance_prunes_old_blackboard_and_dsh_attachments(tmp_path: Path):
+    """Storage maintenance prunes >14d closed blackboard posts and >14d DSH sidecar attachments while keeping active items."""
+    data_dir = tmp_path / 'storage_gc'
+    store = Store(data_dir)
+    now = time.time()
+    old_ts = now - 20 * 86400.0
+    store.state['blackboard_posts'] = (
+        [{'id': f'open-{i}', 'status': 'open', 'updated_at': old_ts} for i in range(3)]
+        + [{'id': f'old-done-{i}', 'status': 'completed', 'updated_at': old_ts} for i in range(95)]
+        + [{'id': f'recent-done-{i}', 'status': 'completed', 'updated_at': now - 3600} for i in range(5)]
+    )
+    att_dir = data_dir / 'dsh_sessions' / 'attachments'
+    att_dir.mkdir(parents=True, exist_ok=True)
+    old_f = att_dir / 'old_img.png'
+    new_f = att_dir / 'new_img.png'
+    old_f.write_bytes(b'old')
+    new_f.write_bytes(b'new')
+    os.utime(old_f, (old_ts, old_ts))
+
+    store._scrub_state_bloat()
+    bb_ids = {p['id'] for p in store.state['blackboard_posts']}
+    assert all(f'open-{i}' in bb_ids for i in range(3))
+    assert all(f'recent-done-{i}' in bb_ids for i in range(5))
+    assert not any(pid.startswith('old-done-') for pid in bb_ids)
+    assert not old_f.exists()
+    assert new_f.exists()

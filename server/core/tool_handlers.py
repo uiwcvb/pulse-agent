@@ -430,38 +430,33 @@ class ToolHandlersMixin(CanonicalToolHandlersMixin):
                         'order_seq': oseq,
                         'state_seq': getattr(getattr(self, 'sync_engine', None), 'state_seq', oseq),
                     })
-                    if self.is_node_bot_busy(owner_bot, owner_source):
-                        if hasattr(self, 'clock_wheel'):
+                    wake_goal = (
+                        f'⚙️ [后台任务 `{tid}` 已结束 (exit={info.get("exit_code")})]\n'
+                        f'命令：`{cmd[:200]}`\n'
+                        f'尾部输出：\n```\n{short_tail or "(空输出)"}\n```{ctx_hint}\n'
+                        '请立即核对此次后台任务结果，继续后续步骤或向主人汇报。'
+                    )
+                    async def _wake_bg_owner():
+                        if info.get('status') == 'killed':
+                            return
+                        wh_tok = self.wake_hop_context.set(1) if hasattr(self, 'wake_hop_context') else None
+                        try:
+                            await self.chat(
+                                wake_goal, bot_id=owner_bot, source=owner_source, mode='auto',
+                                pre_recorded_user_msg={'id': f'bgcb-{tid}', 'role': 'user', 'kind': 'bot_message', 'text': wake_goal, 'source': owner_source},
+                            )
+                        finally:
+                            if wh_tok is not None and hasattr(self, 'wake_hop_context'):
+                                self.wake_hop_context.reset(wh_tok)
+
+                    if info.get('status') != 'killed':
+                        if self.is_node_bot_busy(owner_bot, owner_source) and hasattr(self, 'clock_wheel'):
                             self.clock_wheel.enqueue_urgent_interrupt(
-                                owner_bot,
-                                owner_source,
-                                f'⚙️ [后台任务 `{tid}` 已结束 (exit={info.get("exit_code")})]\n命令：`{cmd[:120]}`\n尾部摘要：\n```\n{short_tail[:400]}\n```{ctx_hint}',
-                                item_id=tid,
-                                kind='bg_task',
+                                owner_bot, owner_source, wake_goal,
+                                item_id=tid, kind='bg_task', fallback_coro_factory=_wake_bg_owner,
                             )
-                        cur_stream = (
-                            getattr(self, 'streams_by_node_bot', {}).get(f'{owner_source}:{owner_bot}')
-                            or getattr(self, 'streams_by_bot', {}).get(owner_bot)
-                        )
-                        if isinstance(cur_stream, dict) and cur_stream.get('bot_id') == owner_bot:
-                            self.stream_seq += 1
-                            snap = dict(cur_stream)
-                            snap['seq'] = self.stream_seq
-                            await self.publish({'type': 'stream', 'stream': snap})
-                    elif info.get('status') != 'killed' and hasattr(self, 'run_scheduled'):
-                        wake_goal = (
-                            f'【后台任务 `{tid}` 已结束 (exit={info.get("exit_code")})】\n'
-                            f'命令：`{cmd[:200]}`\n'
-                            f'尾部输出：\n```\n{short_tail or "(空输出)"}\n```{ctx_hint}\n'
-                            '请立即查看并核对此次后台任务结果，必要时继续后续步骤或清晰向用户汇报。'
-                        )
-                        asyncio.create_task(
-                            self.run_scheduled(
-                                wake_goal,
-                                bot_id=owner_bot,
-                                label=f'后台任务完成 ({tid})',
-                            )
-                        )
+                        else:
+                            asyncio.create_task(_wake_bg_owner())
 
             asyncio.create_task(watch())
             return {'started': True, 'task_id': tid, 'log_file': f'.bg_logs/{tid}.log'}
