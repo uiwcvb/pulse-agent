@@ -312,7 +312,7 @@ def create_app(data_dir=None, scheduler=True):
         return {
             'status': 'ok',
             'service': 'proactive-agent',
-            'version': '4.0.65',
+            'version': '4.0.66',
             'brain_engine': brain.dsh_adapter.active_engine_label() if hasattr(brain, 'dsh_adapter') else 'legacy',
             'dsh_sidecar': dsh_st,
         }
@@ -891,6 +891,7 @@ def create_app(data_dir=None, scheduler=True):
                 'snooze_until':store.state['snooze_until'],'dsh_online':_is_dsh_online(),'dsh_peers':_get_dsh_peers(),'product_abbr':'DSB',
                 'state_seq':sync_engine.state_seq,'bots_ver':sync_engine.bots_ver(client_src),'pins_ver':sync_engine.pins_ver(),
                 'config_ver':sync_engine.config_ver(),'schedules_ver':sync_engine.schedules_ver(),'pins':brain.memory_engine.list_pins(),
+                'notification_filters':brain.notification_hub.get_filters(),
             })
             for p in store.state['pending'].values():
                 if store.state['snooze_until']>time.time(): break

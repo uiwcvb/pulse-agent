@@ -240,7 +240,7 @@ public class AgentNotificationListener extends NotificationListenerService {
             }
 
             String appName = resolveAppName(this, pkg);
-            if (NotificationOutboxStore.isHighNoiseSource(pkg, appName, title, text, isOngoing, hasProgress, isFgSvc)) {
+            if (NotificationOutboxStore.isHighNoiseSource(getApplicationContext(), pkg, appName, title, text, isOngoing, hasProgress, isFgSvc)) {
                 NotificationOutboxStore.recordNoiseDrop(getApplicationContext());
                 return null;
             }

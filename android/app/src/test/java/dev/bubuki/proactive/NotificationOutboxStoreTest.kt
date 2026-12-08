@@ -12,6 +12,7 @@ class NotificationOutboxStoreTest {
 
     @Test
     fun sourceNoiseFilter_blocksVpnSpeedFlood_butNeverDropsImChats() {
+        NotificationOutboxStore.resetForTest(null)
         // Real NekoBox live speed flood that previously overflowed the 80-slot memory buffer
         assertTrue(
             NotificationOutboxStore.isHighNoiseSource(
@@ -102,6 +103,97 @@ class NotificationOutboxStoreTest {
             val metrics = NotificationOutboxStore.getMetrics(null)
             assertEquals(120L, metrics.optLong("acked_seq"))
             assertEquals(120L, metrics.optLong("captured_total"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aiDynamicFilters_syncedFromServer_persistedAndCanBlockOrUnblockAtSource() {
+        val tmpDir = Files.createTempDirectory("notif-dynfilter-test").toFile()
+        val storeFile = File(tmpDir, "notification_outbox_v1.json")
+        try {
+            NotificationOutboxStore.resetForTest(storeFile)
+            // Before AI adds a custom rule, an unknown accelerator app is NOT blocked
+            assertFalse(
+                NotificationOutboxStore.isHighNoiseSource(
+                    null, "com.example.newbooster", "新加速器", "加速中", "延迟 28ms",
+                    false, false, false
+                )
+            )
+            // Queue one item from it before rule arrives
+            NotificationOutboxStore.enqueue(
+                null,
+                JSONObject()
+                    .put("sbn_key", "k-booster-1")
+                    .put("package", "com.example.newbooster")
+                    .put("app", "新加速器")
+                    .put("title", "加速中")
+                    .put("text", "延迟 28ms")
+                    .put("timestamp_ms", 1765150001000L)
+            )
+            assertEquals(1, NotificationOutboxStore.pendingCount(null))
+
+            // AI adds custom rules via server -> synced over WS to Android
+            val syncedRules = org.json.JSONArray()
+                .put(
+                    JSONObject()
+                        .put("id", "filter-booster")
+                        .put("package", "com.example.newbooster")
+                        .put("app", "新加速器")
+                        .put("keyword", "")
+                        .put("enabled", true)
+                )
+                .put(
+                    JSONObject()
+                        .put("id", "filter-noisy-group")
+                        .put("package", "com.tencent.mobileqq")
+                        .put("keyword", "地球猫")
+                        .put("enabled", true)
+                )
+            NotificationOutboxStore.updateDynamicFilters(null, syncedRules)
+            NotificationOutboxStore.flushSyncForTest()
+
+            // Existing pending item from newly blocked app is pruned immediately
+            assertEquals(0, NotificationOutboxStore.pendingCount(null))
+            assertTrue(
+                NotificationOutboxStore.isHighNoiseSource(
+                    null, "com.example.newbooster", "新加速器", "加速中", "延迟 25ms",
+                    false, false, false
+                )
+            )
+            // AI-authored custom rule can mute a specific noisy QQ group while keeping other QQ groups intact
+            assertTrue(
+                NotificationOutboxStore.isHighNoiseSource(
+                    null, "com.tencent.mobileqq", "QQ", "地球猫猫教", "路人: 刷屏",
+                    false, false, false
+                )
+            )
+            assertFalse(
+                NotificationOutboxStore.isHighNoiseSource(
+                    null, "com.tencent.mobileqq", "QQ", "教务答辩群", "明天上午一教213答辩",
+                    false, false, false
+                )
+            )
+
+            // Survives process kill & reload from disk
+            NotificationOutboxStore.resetForTest(storeFile)
+            NotificationOutboxStore.ensureLoaded(null)
+            assertTrue(
+                NotificationOutboxStore.isHighNoiseSource(
+                    null, "com.example.newbooster", "新加速器", "加速中", "延迟 22ms",
+                    false, false, false
+                )
+            )
+
+            // AI removes the rule -> source immediately unblocks it
+            NotificationOutboxStore.updateDynamicFilters(null, org.json.JSONArray())
+            assertFalse(
+                NotificationOutboxStore.isHighNoiseSource(
+                    null, "com.example.newbooster", "新加速器", "加速中", "延迟 22ms",
+                    false, false, false
+                )
+            )
         } finally {
             tmpDir.deleteRecursively()
         }

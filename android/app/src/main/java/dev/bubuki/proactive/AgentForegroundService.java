@@ -606,7 +606,8 @@ public class AgentForegroundService extends Service {
             return;
         }
         try{NativePulseModel.dispatchRealtimeEvent(event);}catch(Exception ignored){}
-        if(type.equals("connected")){connected=true;retrySeconds=2;lastDisconnectReason="已握手连通";snoozeUntil=event.optLong("snooze_until")*1000;refreshHealth("CONNECTED");try{NativePulseModel.syncOnReconnect();}catch(Exception ignored){} safeExecute(io,()->{try{RootPhoneHarness.warmPrivilegeAsync(AgentForegroundService.this,"ws_connected");}catch(Throwable ignored){}}); scheduleNotificationOutboxFlush(this);}
+        if(type.equals("connected")){connected=true;retrySeconds=2;lastDisconnectReason="已握手连通";snoozeUntil=event.optLong("snooze_until")*1000;refreshHealth("CONNECTED");JSONArray nf=event.optJSONArray("notification_filters");if(nf!=null)NotificationOutboxStore.updateDynamicFilters(this,nf);try{NativePulseModel.syncOnReconnect();}catch(Exception ignored){} safeExecute(io,()->{try{RootPhoneHarness.warmPrivilegeAsync(AgentForegroundService.this,"ws_connected");}catch(Throwable ignored){}}); scheduleNotificationOutboxFlush(this);}
+        if(type.equals("notification_filters_sync")){JSONArray nf=event.optJSONArray("filters");if(nf!=null)NotificationOutboxStore.updateDynamicFilters(this,nf);return;}
         if(type.equals("notification_ack")){long ackSeq=event.optLong("ack_seq",0L);if(ackSeq>0L){NotificationOutboxStore.ackUpTo(this,ackSeq);if(NotificationOutboxStore.pendingCount(this)>0)scheduleNotificationOutboxFlush(this);}return;}
         if(type.equals("pong")){
             lastPcOnline=event.optBoolean("dsh_online",false);

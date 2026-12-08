@@ -212,6 +212,8 @@ def test_probe_6_ws_encrypted_notification_batch_and_ack_roundtrip(tmp_path: Pat
                 ws.send_json(hello_env)
                 conn_evt = CryptoBox.frame(sym_key, ws.receive_json())
                 assert conn_evt['type'] == 'connected'
+                assert isinstance(conn_evt.get('notification_filters'), list)
+                assert len(conn_evt['notification_filters']) >= 3
 
                 batch_evt = {
                     'type': 'notification_batch',
@@ -234,6 +236,23 @@ def test_probe_6_ws_encrypted_notification_batch_and_ack_roundtrip(tmp_path: Pat
                 assert ack_evt['type'] == 'notification_ack'
                 assert ack_evt['ack_seq'] == 42
                 assert ack_evt['added'] == 1
+
+                # Verify AI adding a custom filter pushes live `notification_filters_sync` over WS!
+                import asyncio
+                res_af = asyncio.run(
+                    brain._tool_phone_workspace({
+                        'op': 'notifications',
+                        'action': 'add_filter',
+                        'filter_app': '新加速器',
+                        'filter_package': 'com.example.newbooster',
+                        'reason': '高频延迟刷屏',
+                    })
+                )
+                assert res_af['ok'] is True
+                assert res_af['synced_to_phone'] is True
+                sync_evt = CryptoBox.frame(sym_key, ws.receive_json())
+                assert sync_evt['type'] == 'notification_filters_sync'
+                assert any(r.get('package') == 'com.example.newbooster' for r in sync_evt.get('filters') or [])
 
             q = brain.notification_hub.query_inbox(app_query='信工俱乐部', mark_seen=False)
             assert q['count'] == 1

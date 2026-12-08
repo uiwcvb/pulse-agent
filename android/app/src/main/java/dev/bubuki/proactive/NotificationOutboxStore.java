@@ -22,9 +22,10 @@ import org.json.JSONObject;
  * [Module] NotificationOutboxStore
  * [Responsibility]
  * Durable on-disk notification outbox with monotonic `seq` + `acked_seq` watermark so Android
- * notifications survive process kills, Doze disconnects, and burst floods (zero 80-slot overwrite).
- * Also performs source-level noise filtering for high-frequency ongoing VPN/speed banners (e.g. NekoBox)
- * while strictly exempting IM/messaging apps from generic keyword drops.
+ * notifications survive process kills, Doze disconnects, and burst floods.
+ * Supports AI-managed dynamic filter rules synced in real time from the server (`notification_filters_sync`
+ * & WS `connected` handshake) and persisted locally so AI can add/remove source-level blocking rules
+ * at runtime without waiting for an APK update.
  */
 public final class NotificationOutboxStore {
     private static final String FILE_NAME = "notification_outbox_v1.json";
@@ -56,12 +57,15 @@ public final class NotificationOutboxStore {
     });
 
     private static boolean loaded = false;
+    private static boolean hasSyncedFilters = false;
+    private static boolean persistQueued = false;
     private static File storeFile = null;
     private static long nextSeq = 1L;
     private static long ackedSeq = 0L;
     private static long capturedTotal = 0L;
     private static long droppedNoiseTotal = 0L;
     private static final List<JSONObject> pendingQueue = new ArrayList<>();
+    private static final List<JSONObject> dynamicFilters = new ArrayList<>();
     private static final LinkedHashMap<String, JSONObject> recentCache = new LinkedHashMap<String, JSONObject>(256, 0.75f, false) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, JSONObject> eldest) {
@@ -75,10 +79,58 @@ public final class NotificationOutboxStore {
         return pkg != null && IM_PKG_RE.matcher(pkg.trim()).matches();
     }
 
+    private static boolean matchPatternOrContains(String expr, String haystack) {
+        if (expr == null || expr.isEmpty()) return false;
+        String hay = haystack != null ? haystack : "";
+        try {
+            return Pattern.compile(expr, Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(hay).find();
+        } catch (Throwable ignored) {
+            return hay.toLowerCase(Locale.ROOT).contains(expr.toLowerCase(Locale.ROOT));
+        }
+    }
+
+    private static boolean matchesRule(JSONObject rule, String pkgLower, String appName, String combinedText, boolean protectedIm) {
+        if (rule == null || !rule.optBoolean("enabled", true)) return false;
+        String rid = rule.optString("id", "");
+        if (protectedIm && ("builtin-vpn-proxy".equals(rid) || "builtin-speed-traffic".equals(rid))) {
+            return false;
+        }
+        String rPkg = rule.optString("package", "").trim();
+        String rApp = rule.optString("app", "").trim();
+        String rKw = rule.optString("keyword", "").trim();
+
+        boolean pkgMatched = !rPkg.isEmpty() && matchPatternOrContains(rPkg, pkgLower);
+        boolean appMatched = !rApp.isEmpty() && matchPatternOrContains(rApp, appName);
+        boolean kwMatched = !rKw.isEmpty() && matchPatternOrContains(rKw, combinedText);
+
+        if ("builtin-vpn-proxy".equals(rid)) {
+            return pkgMatched || appMatched || kwMatched;
+        }
+        if (rid.startsWith("builtin-")) {
+            boolean scopeOk = (rPkg.isEmpty() && rApp.isEmpty()) || (pkgMatched || appMatched);
+            boolean kwOk = rKw.isEmpty() || kwMatched;
+            return scopeOk && kwOk;
+        }
+        // AI-authored custom rule (`filter-*`): all provided fields must match (supports targeting specific apps or chat groups)
+        int checked = 0;
+        if (!rPkg.isEmpty()) {
+            checked++;
+            if (!pkgMatched) return false;
+        }
+        if (!rApp.isEmpty()) {
+            checked++;
+            if (!appMatched) return false;
+        }
+        if (!rKw.isEmpty()) {
+            checked++;
+            if (!kwMatched) return false;
+        }
+        return checked > 0;
+    }
+
     /**
-     * Source-level noise filter: blocks high-frequency VPN/speed/system-ongoing banners BEFORE they
-     * can evict real messages from buffers or trigger network traffic. Never drops IM/SMS/email apps
-     * by generic keyword patterns.
+     * Source-level noise filter honoring AI-managed dynamic rules synced from the server.
+     * Falls back to safe built-in VPN/speed flood protection before first server sync.
      */
     public static boolean isHighNoiseSource(
         String pkg,
@@ -89,19 +141,87 @@ public final class NotificationOutboxStore {
         boolean hasProgress,
         boolean isForegroundService
     ) {
+        return isHighNoiseSource(null, pkg, appName, title, text, ongoing, hasProgress, isForegroundService);
+    }
+
+    public static boolean isHighNoiseSource(
+        Context ctx,
+        String pkg,
+        String appName,
+        String title,
+        String text,
+        boolean ongoing,
+        boolean hasProgress,
+        boolean isForegroundService
+    ) {
         String p = pkg != null ? pkg.trim().toLowerCase(Locale.ROOT) : "";
         String a = appName != null ? appName.trim() : "";
-        String combined = (a + "\n" + (title != null ? title : "") + "\n" + (text != null ? text : ""));
+        String combined = a + "\n" + (title != null ? title : "") + "\n" + (text != null ? text : "");
         if (p.isEmpty() || p.equals("android") || p.equals("com.android.systemui")) return true;
         if (ongoing && (hasProgress || isForegroundService)) return true;
-        if (VPN_PKG_RE.matcher(p).find()) return true;
-        if (isImPackage(p)) return false;
-        if (ongoing && (SPEED_TEXT_RE.matcher(combined).find() || SYSTEM_NOISE_RE.matcher(combined).find())) {
-            return true;
+
+        boolean protectedIm = isImPackage(p) && !ongoing;
+        List<JSONObject> rulesSnapshot = null;
+        boolean synced;
+        synchronized (LOCK) {
+            ensureLoadedLocked(ctx);
+            synced = hasSyncedFilters;
+            if (synced) {
+                rulesSnapshot = new ArrayList<>(dynamicFilters);
+            }
         }
+        if (synced && rulesSnapshot != null) {
+            for (JSONObject rule : rulesSnapshot) {
+                if (matchesRule(rule, p, a, combined, protectedIm)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        // Pre-sync cold-start defaults before first server handshake
+        if (VPN_PKG_RE.matcher(p).find()) return true;
+        if (protectedIm) return false;
         if (SPEED_TEXT_RE.matcher(combined).find()) return true;
         if (SYSTEM_NOISE_RE.matcher(combined).find()) return true;
         return false;
+    }
+
+    /**
+     * Replace local dynamic filter rules with the server's authoritative AI-managed rule list,
+     * prune matching queued items immediately, and persist atomically to disk.
+     */
+    public static void updateDynamicFilters(Context ctx, JSONArray rules) {
+        if (rules == null) return;
+        synchronized (LOCK) {
+            ensureLoadedLocked(ctx);
+            dynamicFilters.clear();
+            for (int i = 0; i < rules.length(); i++) {
+                JSONObject r = rules.optJSONObject(i);
+                if (r != null) {
+                    try {
+                        dynamicFilters.add(new JSONObject(r.toString()));
+                    } catch (Throwable ignored) {}
+                }
+            }
+            hasSyncedFilters = true;
+            // Prune any queued-but-unpushed items that now match the updated rules
+            Iterator<JSONObject> it = pendingQueue.iterator();
+            while (it.hasNext()) {
+                JSONObject q = it.next();
+                String qp = q.optString("package", "").trim().toLowerCase(Locale.ROOT);
+                String qa = q.optString("app", "").trim();
+                String qCombined = qa + "\n" + q.optString("title", "") + "\n" + q.optString("text", "");
+                boolean qProtectedIm = isImPackage(qp) && !q.optBoolean("ongoing", false);
+                for (JSONObject rule : dynamicFilters) {
+                    if (matchesRule(rule, qp, qa, qCombined, qProtectedIm)) {
+                        it.remove();
+                        droppedNoiseTotal++;
+                        break;
+                    }
+                }
+            }
+            schedulePersistLocked();
+        }
     }
 
     public static void recordNoiseDrop(Context ctx) {
@@ -137,6 +257,14 @@ public final class NotificationOutboxStore {
             ackedSeq = Math.max(0L, root.optLong("acked_seq", 0L));
             capturedTotal = Math.max(0L, root.optLong("captured_total", 0L));
             droppedNoiseTotal = Math.max(0L, root.optLong("dropped_noise_total", 0L));
+            hasSyncedFilters = root.optBoolean("has_synced_filters", false);
+            JSONArray dyn = root.optJSONArray("dynamic_filters");
+            if (dyn != null) {
+                for (int i = 0; i < dyn.length(); i++) {
+                    JSONObject o = dyn.optJSONObject(i);
+                    if (o != null) dynamicFilters.add(o);
+                }
+            }
             JSONArray pend = root.optJSONArray("pending");
             if (pend != null) {
                 for (int i = 0; i < pend.length(); i++) {
@@ -151,14 +279,15 @@ public final class NotificationOutboxStore {
                 for (int i = 0; i < rec.length(); i++) {
                     JSONObject o = rec.optJSONObject(i);
                     if (o != null) {
-                        String rk = recentKeyFor(o);
-                        recentCache.put(rk, o);
+                        recentCache.put(recentKeyFor(o), o);
                     }
                 }
             }
         } catch (Throwable ignored) {
             pendingQueue.clear();
             recentCache.clear();
+            dynamicFilters.clear();
+            hasSyncedFilters = false;
         }
     }
 
@@ -171,10 +300,6 @@ public final class NotificationOutboxStore {
         return item.optString("package", "") + "|" + item.optString("title", "") + "|" + item.optString("text", "");
     }
 
-    /**
-     * Enqueue a captured notification into durable outbox + recent cache.
-     * Returns the assigned seq (> 0) if newly queued, or 0 if suppressed as an exact recent duplicate.
-     */
     public static long enqueue(Context ctx, JSONObject item) {
         if (item == null) return 0L;
         synchronized (LOCK) {
@@ -314,36 +439,50 @@ public final class NotificationOutboxStore {
                 m.put("recent_cached", recentCache.size());
                 m.put("captured_total", capturedTotal);
                 m.put("dropped_noise_total", droppedNoiseTotal);
+                m.put("dynamic_filters_synced", hasSyncedFilters);
+                m.put("dynamic_filters_count", dynamicFilters.size());
             } catch (Throwable ignored) {}
             return m;
         }
     }
 
-    /** Test-only reset hook (isolated in unit tests). */
     static void resetForTest(File customFile) {
+        try {
+            IO_EXEC.submit(() -> {}).get();
+        } catch (Throwable ignored) {}
         synchronized (LOCK) {
             storeFile = customFile;
             loaded = false;
+            hasSyncedFilters = false;
+            persistQueued = false;
             nextSeq = 1L;
             ackedSeq = 0L;
             capturedTotal = 0L;
             droppedNoiseTotal = 0L;
             pendingQueue.clear();
+            dynamicFilters.clear();
             recentCache.clear();
         }
     }
 
-    /** Synchronous flush helper for unit tests. */
     static void flushSyncForTest() {
+        try {
+            IO_EXEC.submit(NotificationOutboxStore::persistLatestNow).get();
+        } catch (Throwable ignored) {
+            persistLatestNow();
+        }
+    }
+
+    private static void persistLatestNow() {
         final String payload;
         final File target;
         synchronized (LOCK) {
+            persistQueued = false;
             target = storeFile;
+            if (target == null) return;
             payload = buildSerializedLocked();
         }
-        if (target != null) {
-            writeAtomic(target, payload);
-        }
+        writeAtomic(target, payload);
     }
 
     private static String buildSerializedLocked() {
@@ -353,6 +492,10 @@ public final class NotificationOutboxStore {
             root.put("acked_seq", ackedSeq);
             root.put("captured_total", capturedTotal);
             root.put("dropped_noise_total", droppedNoiseTotal);
+            root.put("has_synced_filters", hasSyncedFilters);
+            JSONArray dyn = new JSONArray();
+            for (JSONObject o : dynamicFilters) dyn.put(o);
+            root.put("dynamic_filters", dyn);
             JSONArray pend = new JSONArray();
             for (JSONObject o : pendingQueue) pend.put(o);
             root.put("pending", pend);
@@ -364,12 +507,13 @@ public final class NotificationOutboxStore {
     }
 
     private static void schedulePersistLocked() {
-        final File target = storeFile;
-        if (target == null) return;
-        final String payload = buildSerializedLocked();
+        if (storeFile == null || persistQueued) return;
+        persistQueued = true;
         try {
-            IO_EXEC.submit(() -> writeAtomic(target, payload));
-        } catch (Throwable ignored) {}
+            IO_EXEC.submit(NotificationOutboxStore::persistLatestNow);
+        } catch (Throwable ignored) {
+            persistQueued = false;
+        }
     }
 
     private static void writeAtomic(File target, String content) {

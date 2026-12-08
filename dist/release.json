@@ -1,15 +1,15 @@
 {
-  "version": "4.0.65",
-  "version_name": "4.0.65",
-  "versionName": "4.0.65",
-  "tag_name": "v4.0.65",
-  "version_code": 153,
-  "versionCode": 153,
-  "build": 153,
-  "published_at": "2026-12-08T08:40:00+08:00",
-  "apk_size": 34203230,
-  "sha256": "96751f168fe96583742a1375b842a425ffe7bc95217a8e5cd24a222ea9381f53",
+  "version": "4.0.66",
+  "version_name": "4.0.66",
+  "versionName": "4.0.66",
+  "tag_name": "v4.0.66",
+  "version_code": 154,
+  "versionCode": 154,
+  "build": 154,
+  "published_at": "2026-12-08T09:10:00+08:00",
+  "apk_size": 34205750,
+  "sha256": "f0cc38f24e610147d7a73bf234db834591fb9daaef3c6f3cf173ebe15adf5b86",
   "download_url": "/proactive-agent/download/proactive-agent.apk",
-  "notes": "v4.0.65 (Build 153) 通知采集与 AI 触达端到端深度根治（BUG-2026-12-08-01）：1) Android 端源头拦截 NekoBox/VPN/实时网速等高频常驻噪音（终结 54 万条网速通知每 80 秒冲垮内存缓冲导致微信/QQ通知蒸发），同时豁免微信/QQ/短信聊天正文防误杀；2) 完整解析 MessagingStyle(EXTRA_MESSAGES) 与 InboxStyle(EXTRA_TEXT_LINES) 折叠群聊全量发言并标记 folded_count；3) 新增持久化本地 Outbox（NotificationOutboxStore，单调 seq + acked_seq 水位线，容量 400）与 onListenerDisconnected 自动 requestRebind，断网/Doze/杀进程零丢包；4) Android 改为加密 WS 实时增量推送 notification_batch + 服务端 notification_ack 确认，重连自动补传；5) 服务端 NotificationHub 规范化剥离 QQ/微信 `(N条新消息)` 动态标题后缀并自动无损归并历史碎片，容量升至 160 会话×30 条历史；6) 彻底解耦通知触达与空闲门控：活跃对话回合尾段一次增量注入未读通知摘要（零破坏 KV-Cache），并暴露全链路漏斗对账指标。",
-  "body": "v4.0.65 (Build 153) 通知采集与 AI 触达端到端深度根治（BUG-2026-12-08-01）：1) Android 端源头拦截 NekoBox/VPN/实时网速等高频常驻噪音（终结 54 万条网速通知每 80 秒冲垮内存缓冲导致微信/QQ通知蒸发），同时豁免微信/QQ/短信聊天正文防误杀；2) 完整解析 MessagingStyle(EXTRA_MESSAGES) 与 InboxStyle(EXTRA_TEXT_LINES) 折叠群聊全量发言并标记 folded_count；3) 新增持久化本地 Outbox（NotificationOutboxStore，单调 seq + acked_seq 水位线，容量 400）与 onListenerDisconnected 自动 requestRebind，断网/Doze/杀进程零丢包；4) Android 改为加密 WS 实时增量推送 notification_batch + 服务端 notification_ack 确认，重连自动补传；5) 服务端 NotificationHub 规范化剥离 QQ/微信 `(N条新消息)` 动态标题后缀并自动无损归并历史碎片，容量升至 160 会话×30 条历史；6) 彻底解耦通知触达与空闲门控：活跃对话回合尾段一次增量注入未读通知摘要（零破坏 KV-Cache），并暴露全链路漏斗对账指标。"
+  "notes": "v4.0.66 (Build 154) AI 动态通知过滤规则实时同步至手机源头：1) 服务端 notification_filters 成为唯一真相源，WS 连接握手 (connected) 自动下发全量规则；2) AI 调用 phone(op='notifications', action='add_filter'|'remove_filter') 增删任意 App/关键词/指定水群屏蔽规则后，通过加密 WS 实时推送 notification_filters_sync 到手机端 NotificationOutboxStore 并持久化落盘，毫秒级生效且立刻清理未推送噪音；3) 修复高频突发通知落盘竞态（合并为单次最新快照原子写盘，杜绝旧快照覆盖新条目）。",
+  "body": "v4.0.66 (Build 154) AI 动态通知过滤规则实时同步至手机源头：1) 服务端 notification_filters 成为唯一真相源，WS 连接握手 (connected) 自动下发全量规则；2) AI 调用 phone(op='notifications', action='add_filter'|'remove_filter') 增删任意 App/关键词/指定水群屏蔽规则后，通过加密 WS 实时推送 notification_filters_sync 到手机端 NotificationOutboxStore 并持久化落盘，毫秒级生效且立刻清理未推送噪音；3) 修复高频突发通知落盘竞态（合并为单次最新快照原子写盘，杜绝旧快照覆盖新条目）。"
 }

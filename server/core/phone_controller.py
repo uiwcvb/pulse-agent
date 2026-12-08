@@ -371,15 +371,25 @@ class PhoneControllerMixin:
         if op in notif_ops:
             action = str(args.get('action') or (op if op in ('add_filter', 'remove_filter', 'list_filters', 'clear_inbox') else 'list')).strip().lower()
             if action == 'add_filter':
-                return self.notification_hub.add_filter(
+                res_af = self.notification_hub.add_filter(
                     package=str(args.get('filter_package') or args.get('package') or ''),
                     app=str(args.get('filter_app') or args.get('app') or ''),
                     keyword=str(args.get('filter_keyword') or args.get('keyword') or args.get('text') or args.get('target') or ''),
                     reason=str(args.get('reason') or args.get('goal') or ''),
                     created_by='ai',
                 )
+                if res_af.get('ok'):
+                    await self.publish({'type': 'notification_filters_sync', 'filters': self.notification_hub.get_filters()})
+                    res_af['synced_to_phone'] = bool(self.is_phone_online())
+                    res_af['phone_sync_note'] = '规则已实时下发至手机端源头拦截器（离线将在重连时自动同步）'
+                return res_af
             if action == 'remove_filter':
-                return self.notification_hub.remove_filter(str(args.get('filter_id') or args.get('id') or args.get('filter_keyword') or args.get('keyword') or args.get('target') or args.get('app') or ''))
+                res_rf = self.notification_hub.remove_filter(str(args.get('filter_id') or args.get('id') or args.get('filter_keyword') or args.get('keyword') or args.get('target') or args.get('app') or ''))
+                if res_rf.get('ok'):
+                    await self.publish({'type': 'notification_filters_sync', 'filters': self.notification_hub.get_filters()})
+                    res_rf['synced_to_phone'] = bool(self.is_phone_online())
+                    res_rf['phone_sync_note'] = '规则变更已实时同步至手机端源头拦截器'
+                return res_rf
             if action == 'list_filters':
                 return {'ok': True, 'action': 'list_filters', 'filters': self.notification_hub.get_filters()}
             if action == 'clear_inbox':
