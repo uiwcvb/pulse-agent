@@ -332,7 +332,7 @@ class DshBrainAdapter:
                 if mm_b64:
                     from core.vision_engine import apply_non_vision_image_guard
                     vis_ok = not hasattr(b, '_is_current_bot_vision_capable') or b._is_current_bot_vision_capable(eff_bot)
-                    bot_m = str((b._bot(eff_bot) or {}).get('model') or b.store.config.effective_model(big=True) or '')
+                    bot_m = b._resolve_bot_model(eff_bot) if hasattr(b, '_resolve_bot_model') else str(b.store.config.effective_model(big=True) or '')
                     if not apply_non_vision_image_guard(clean_res, bot_m, vis_ok):
                         mm_b64 = ''
                 if emitted_now_note:

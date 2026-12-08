@@ -207,3 +207,48 @@ def test_bug_12_05_01_phone_rpc_distinguishes_offline_vs_timeout():
         assert tout['elapsed_ms'] >= 40
 
     asyncio.run(_run())
+
+
+def test_bug_12_08_03_dsh_phone_screenshot_return_no_attribute_error(tmp_path: Path):
+    """BUG-2026-12-08-03: real Brain + DshBrainAdapter returning a phone screenshot must never raise `'Brain' object has no attribute '_bot'`."""
+    from main import create_app
+
+    app = create_app(data_dir=tmp_path / 'dsh_bot_fix', scheduler=False)
+    brain = app.state.brain
+
+    async def _fake_phone(args):
+        return {
+            'ok': True,
+            'op': args.get('op', 'screenshot'),
+            'saved_screenshot': 'uploads/fake.jpg',
+            '_multimodal_b64': 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+            '_multimodal_mime': 'image/png',
+        }
+
+    brain._tool_phone = _fake_phone
+    brain._tool_phone_workspace = _fake_phone
+
+    async def _run():
+        # 1) Vision-capable model (e.g. deepseek-v4-1-flash-1017) attaches image cleanly
+        brain.store.update_config({'default_model': 'deepseek-v4-1-flash-1017'})
+        brain.dsh_adapter._get_or_init_turn_acc('turn-vis-1')
+        res_vis = await brain.dsh_adapter.execute_tool_from_sidecar(
+            name='phone', args={'op': 'screenshot'}, bot_id='companion', source='phone', turn_id='turn-vis-1'
+        )
+        assert res_vis['ok'] is True, res_vis
+        assert res_vis['result']['_image_attached'] is True
+        assert res_vis.get('image_b64')
+
+        # 2) Non-vision model (e.g. deepseek-chat) omits image and attaches neutral _vision_hint without raising
+        brain.store.update_config({'default_model': 'deepseek-chat'})
+        brain.dsh_adapter._get_or_init_turn_acc('turn-txt-1')
+        res_txt = await brain.dsh_adapter.execute_tool_from_sidecar(
+            name='phone', args={'op': 'tap', 'nx': 500, 'ny': 500}, bot_id='companion', source='phone', turn_id='turn-txt-1'
+        )
+        assert res_txt['ok'] is True, res_txt
+        assert res_txt['result']['_image_attached'] is False
+        assert res_txt['result']['vision_skipped_non_vision_model'] is True
+        assert 'subtask' in res_txt['result']['_vision_hint']
+        assert not res_txt.get('image_b64')
+
+    asyncio.run(_run())

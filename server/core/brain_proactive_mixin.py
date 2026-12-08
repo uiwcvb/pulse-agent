@@ -14,18 +14,29 @@ logger = logging.getLogger(__name__)
 
 
 class BrainProactiveMixin:
+    def _resolve_bot_model(self, bot_id: str | None = None) -> str:
+        """Resolve active model for a bot via `get_assistant` (never assume nonexistent `_bot`)."""
+        cfg = getattr(getattr(self, 'store', None), 'config', None)
+        bid = bot_id or (self.bot_context.get() if hasattr(self, 'bot_context') else 'companion') or 'companion'
+        bot_model = ''
+        try:
+            st = getattr(self, 'store', None)
+            if st is not None:
+                bot_obj = get_assistant(st, bid)
+                if isinstance(bot_obj, dict):
+                    bot_model = str(bot_obj.get('model') or '').strip()
+        except Exception:
+            bot_model = ''
+        if bot_model:
+            return bot_model
+        if cfg is not None:
+            return str(cfg.effective_model(big=True) or cfg.effective_model(big=False) or '').strip()
+        return ''
+
     def _is_current_bot_vision_capable(self, bot_id: str | None = None) -> bool:
         from core.vision_engine import is_model_vision_capable
         cfg = getattr(getattr(self, 'store', None), 'config', None)
-        eff_model = ''
-        try:
-            bid = bot_id or (self.bot_context.get() if hasattr(self, 'bot_context') else 'companion')
-            if cfg is not None:
-                bot_obj = self._bot(bid) if hasattr(self, '_bot') else None
-                eff_model = str((bot_obj or {}).get('model') or cfg.effective_model(big=True) or cfg.effective_model(big=False) or '')
-        except Exception:
-            eff_model = ''
-        return is_model_vision_capable(eff_model, cfg)
+        return is_model_vision_capable(self._resolve_bot_model(bot_id), cfg)
 
     async def _tool_stay_silent(self, args: dict) -> dict:
         reason = str((args or {}).get('reason') or (args or {}).get('summary') or (args or {}).get('text') or '当前无重要新情况，保持沉默不打扰用户').strip()[:300]
