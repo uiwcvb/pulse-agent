@@ -177,10 +177,29 @@ class PhoneControllerMixin:
         st = node_st or self._phone_node_state()
         return format_available_nodes_hint(st.last_nodes or [], max_items=max_items)
 
-    async def _poll_and_converge_notifications(self, app_filter: str = '', limit: int = 50, timeout: float = 5.5, source: str | None = None) -> dict:
+    def ingest_pushed_notifications(
+        self,
+        items: list[dict] | None,
+        *,
+        source: str = 'phone',
+        max_seq: int = 0,
+        phone_metrics: dict | None = None,
+    ) -> dict:
+        """Accept real-time durable-outbox `notification_batch` pushed over WS from Android."""
+        self._last_notif_bg_poll = time.time()
+        raw_list = items if isinstance(items, list) else []
+        res = self.notification_hub.ingest_raw_notifications(
+            raw_list,
+            from_push=True,
+            max_seq=int(max_seq or 0),
+            phone_metrics=phone_metrics if isinstance(phone_metrics, dict) else None,
+        )
+        return {'ok': True, 'source': source, **res}
+
+    async def _poll_and_converge_notifications(self, app_filter: str = '', limit: int = 80, timeout: float = 5.5, source: str | None = None) -> dict:
         self._last_notif_bg_poll = time.time()
         try:
-            payload = {'op': 'notifications', 'app': app_filter, 'limit': max(20, min(80, limit))}
+            payload = {'op': 'notifications', 'app': app_filter, 'limit': max(20, min(120, limit))}
             if source:
                 payload['source'] = source
             raw_res = await self._raw_phone_rpc('notifications', payload, timeout=timeout)

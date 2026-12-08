@@ -584,7 +584,12 @@ class CuriosityEngine:
             return {'suppressed': True, 'reason': 'disabled'}
         gate = getattr(b, 'proactive_gate', None)
         if gate is not None:
-            allowed_g, reason_g, next_delay_g = gate.can_emit_proactive(manual=manual, cooldown_sec=300.0)
+            has_fresh_notif = bool(
+                hasattr(b, 'notification_hub') and b.notification_hub is not None
+                and b.notification_hub.has_pending_unseen_notifications(min_age_sec=60.0)
+            )
+            eff_cooldown = 120.0 if has_fresh_notif else 300.0
+            allowed_g, reason_g, next_delay_g = gate.can_emit_proactive(manual=manual, cooldown_sec=eff_cooldown)
             if not allowed_g:
                 if reason_g == 'paused_after_unanswered_nudges' or reason_g.startswith('exponential_backoff'):
                     b._finish_curiosity_cycle('unanswered_backoff', bot_id or self.store.state['primary_bot_id'], f'主动触达自动退避 ({reason_g})')

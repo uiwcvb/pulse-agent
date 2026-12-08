@@ -566,6 +566,32 @@ public class AgentForegroundService extends Service {
         retrySeconds=Math.min(screenInteractive?60:120,retrySeconds*2);
     }
     private final Runnable reconnect=this::connect;
+    private final Runnable notifFlushRunnable=this::flushNotificationOutboxNow;
+
+    static void scheduleNotificationOutboxFlush(Context ctx){
+        AgentForegroundService svc=activeService;
+        if(svc==null||svc.stopped||!connected)return;
+        svc.handler.removeCallbacks(svc.notifFlushRunnable);
+        svc.handler.postDelayed(svc.notifFlushRunnable,400L);
+    }
+
+    private void flushNotificationOutboxNow(){
+        if(stopped||!connected)return;
+        safeExecute(io,()->{
+            try{
+                final WebSocket ws=socket;
+                final byte[] key=sessionKey;
+                if(ws==null||key==null||stopped||!connected)return;
+                List<JSONObject> batch=NotificationOutboxStore.peekPendingBatch(this,50);
+                if(batch.isEmpty())return;
+                JSONArray arr=new JSONArray();
+                long maxSeq=0L;
+                for(JSONObject it:batch){arr.put(it);long s=it.optLong("seq",0L);if(s>maxSeq)maxSeq=s;}
+                JSONObject pkt=new JSONObject().put("type","notification_batch").put("source",SecureTransport.getNodeSource(this)).put("max_seq",maxSeq).put("items",arr).put("metrics",NotificationOutboxStore.getMetrics(this));
+                ws.send(SecureTransport.encrypt(key,pkt).toString());
+            }catch(Throwable ignored){}
+        });
+    }
     private void handle(JSONObject event){
         String type=event.optString("type");
         String mySource=SecureTransport.getNodeSource(this);
@@ -580,7 +606,8 @@ public class AgentForegroundService extends Service {
             return;
         }
         try{NativePulseModel.dispatchRealtimeEvent(event);}catch(Exception ignored){}
-        if(type.equals("connected")){connected=true;retrySeconds=2;lastDisconnectReason="已握手连通";snoozeUntil=event.optLong("snooze_until")*1000;refreshHealth("CONNECTED");try{NativePulseModel.syncOnReconnect();}catch(Exception ignored){} safeExecute(io,()->{try{RootPhoneHarness.warmPrivilegeAsync(AgentForegroundService.this,"ws_connected");}catch(Throwable ignored){}});}
+        if(type.equals("connected")){connected=true;retrySeconds=2;lastDisconnectReason="已握手连通";snoozeUntil=event.optLong("snooze_until")*1000;refreshHealth("CONNECTED");try{NativePulseModel.syncOnReconnect();}catch(Exception ignored){} safeExecute(io,()->{try{RootPhoneHarness.warmPrivilegeAsync(AgentForegroundService.this,"ws_connected");}catch(Throwable ignored){}}); scheduleNotificationOutboxFlush(this);}
+        if(type.equals("notification_ack")){long ackSeq=event.optLong("ack_seq",0L);if(ackSeq>0L){NotificationOutboxStore.ackUpTo(this,ackSeq);if(NotificationOutboxStore.pendingCount(this)>0)scheduleNotificationOutboxFlush(this);}return;}
         if(type.equals("pong")){
             lastPcOnline=event.optBoolean("dsh_online",false);
             long sentTs=Math.max(lastIdlePingSentMs,lastManualProbeSentMs);

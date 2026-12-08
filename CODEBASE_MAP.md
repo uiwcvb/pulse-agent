@@ -334,7 +334,8 @@ proactive-personal-agent/
 - `android/app/src/main/java/dev/bubuki/proactive/VirtualDisplayUiTreeHelper.java` — Privileged accessibility tree snapshot serializer
 - `android/app/src/main/java/dev/bubuki/proactive/AgentForegroundService.java` — Persistent WS channel, command router & virtual display guard
 - `android/app/src/main/java/dev/bubuki/proactive/AgentActionReceiver.java` — Notification quick action broadcast receiver
-- `android/app/src/main/java/dev/bubuki/proactive/AgentNotificationListener.java` — Optional Android notification listener service
+- `android/app/src/main/java/dev/bubuki/proactive/AgentNotificationListener.java` — Full-fidelity Android NotificationListenerService (MessagingStyle/InboxStyle extraction, source noise drop, durable outbox flush & requestRebind self-heal)
+- `android/app/src/main/java/dev/bubuki/proactive/NotificationOutboxStore.java` — Durable on-disk notification outbox with monotonic `seq` + `acked_seq` watermark & source-level VPN/speed flood filter
 - `android/app/src/main/java/dev/bubuki/proactive/BootReceiver.java` — Device boot service starter
 - `android/app/src/main/java/dev/bubuki/proactive/OverlayController.java` — Display-0 strong-notification floating modal card with open-chat/ack/snooze actions
 - `android/app/src/main/java/dev/bubuki/proactive/PrivilegeManager.java` — Root `su`, non-root wireless Shizuku, & wireless ADB privilege IPC manager

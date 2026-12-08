@@ -612,8 +612,9 @@ class BrainProactiveMixin:
                             self.store.save()
                         self.wake.set()
                         break
-                # 2.5 Passive background notification convergence every 75s when phone is online and idle
-                if not TaskContinuityManager.is_any_foreground_busy(self) and self.is_phone_online() and now - self._last_notif_bg_poll >= 75.0 and not self.executions_by_bot:
+                # 2.5 Safety-net background notification sync every 90s when phone is online (skipped if recent WS push already converged)
+                last_push_ts = float((s.get('notification_pipeline_metrics') or {}).get('last_push_at') or 0.0)
+                if self.is_phone_online() and now - max(self._last_notif_bg_poll, last_push_ts) >= 90.0:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(self._poll_and_converge_notifications(timeout=4.5), timeout=8.0)
                 # 2.6 Fallback when keepalive_loop is not running (e.g. unit tests calling scheduler directly)
@@ -719,6 +720,7 @@ class BrainProactiveMixin:
                 'memory_vault': {'ok': self.vault is not None, 'allowed_tools': ['read_file', 'write_file', 'edit_file', 'delete_file', 'move_file', 'list_dir', 'grep_search', 'glob_files', 'memory_search'], 'bash_access': 'isolated_by_landlock_by_design (use file tools instead of run_bash for memory_vault)', 'allowed_extensions': ['.md']},
                 'phone_online': bool(self.is_phone_online()),
                 'pc_online': bool(self.is_dsh_online()) if hasattr(self, 'is_dsh_online') else False,
+                'notification_pipeline': self.notification_hub.get_pipeline_metrics() if hasattr(self, 'notification_hub') and self.notification_hub is not None else {},
             },
             **self.scheduler_engine.build_system_status_extras(cur_src, bot_id, last_pt, last_ct, hit_pct),
         }

@@ -312,7 +312,7 @@ def create_app(data_dir=None, scheduler=True):
         return {
             'status': 'ok',
             'service': 'proactive-agent',
-            'version': '4.0.64',
+            'version': '4.0.65',
             'brain_engine': brain.dsh_adapter.active_engine_label() if hasattr(brain, 'dsh_adapter') else 'legacy',
             'dsh_sidecar': dsh_st,
         }
@@ -941,6 +941,14 @@ def create_app(data_dir=None, scheduler=True):
                         if trusted_dev and ds_dev!=trusted_dev:
                             await ws.close(code=4403); break
                         clients[client_id]['device_id']=ds_dev
+                elif event.get('type')=='notification_batch':
+                    nb_items=event.get('items') if isinstance(event.get('items'),list) else []
+                    nb_max_seq=int(event.get('max_seq') or 0)
+                    nb_metrics=event.get('metrics') if isinstance(event.get('metrics'),dict) else None
+                    nb_res=brain.ingest_pushed_notifications(nb_items,source=clients.get(client_id,{}).get('source',client_src),max_seq=nb_max_seq,phone_metrics=nb_metrics)
+                    if nb_max_seq>0:
+                        with contextlib.suppress(Exception):
+                            await send({'type':'notification_ack','ack_seq':nb_max_seq,'added':nb_res.get('added',0),'updated':nb_res.get('updated',0),'filtered':nb_res.get('filtered',0)})
                 elif event.get('type')=='prewarm':
                     pw_bot=str(event.get('bot_id') or store.state.get('primary_bot_id') or 'companion').strip()
                     pw_src=clients.get(client_id,{}).get('source',client_src)

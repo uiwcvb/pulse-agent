@@ -539,7 +539,7 @@ class Store:
                 self.state['opportunities'] = [o for o in opps if not o.get('done')][-30:]
                 changed = True
 
-            # Prune & compact notification_inbox (7-day TTL, max 100 items, slim history/fingerprints)
+            # Prune & compact notification_inbox (7-day TTL, max 160 sessions, slim history/fingerprints)
             inbox = self.state.get('notification_inbox')
             if isinstance(inbox, list) and inbox:
                 cutoff_7d = now_ts - 7 * 86400.0
@@ -552,16 +552,16 @@ class Store:
                         changed = True
                         continue
                     fps = it.get('fingerprints')
-                    if isinstance(fps, list) and len(fps) > 15:
-                        it['fingerprints'] = fps[-15:]
+                    if isinstance(fps, list) and len(fps) > 40:
+                        it['fingerprints'] = fps[-40:]
                         changed = True
                     hist = it.get('history')
-                    if isinstance(hist, list) and len(hist) > 12:
-                        it['history'] = hist[-12:]
+                    if isinstance(hist, list) and len(hist) > 30:
+                        it['history'] = hist[-30:]
                         changed = True
                     kept_inbox.append(it)
-                if len(kept_inbox) > 100:
-                    kept_inbox = kept_inbox[-100:]
+                if len(kept_inbox) > 160:
+                    kept_inbox = kept_inbox[-160:]
                     changed = True
                 if len(kept_inbox) != len(inbox):
                     changed = True

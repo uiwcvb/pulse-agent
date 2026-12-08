@@ -1,12 +1,17 @@
 package dev.bubuki.proactive;
 
 import android.app.Notification;
+import android.app.Person;
 import android.app.RemoteInput;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Parcelable;
+import android.os.SystemClock;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import java.text.SimpleDateFormat;
@@ -21,28 +26,24 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Zero-Battery-Drain Passive In-Memory Notification Ring Buffer & RemoteInput Direct Reply Bridge.
- * - Never performs network I/O, disk I/O, or wake locks when notifications arrive (unless Night Watch is active).
- * - Stores up to 80 recent notifications + inline RemoteInput reply actions in memory (< 48 KB RAM).
- * - Supports rootless silent direct reply via `phone(op="reply_notification", target=sbn_key, text=...)`.
+ * [Module] AgentNotificationListener
+ * [Responsibility]
+ * Full-fidelity Android NotificationListenerService capturing single messages, MessagingStyle
+ * group histories (`EXTRA_MESSAGES`), and InboxStyle multi-line summaries (`EXTRA_TEXT_LINES`),
+ * filtering high-frequency ongoing VPN/speed noise at the source, persisting into durable
+ * [NotificationOutboxStore] with monotonic `seq`, and triggering real-time WS batch flush +
+ * automatic `requestRebind` recovery on unexpected disconnect.
  */
 public class AgentNotificationListener extends NotificationListenerService {
-    private static final int MAX_BUFFER = 80;
+    private static final int MAX_REPLY_CACHE = 120;
     private static volatile AgentNotificationListener instance = null;
+    private static volatile long lastRebindRequestUptime = 0L;
     private static final Map<String, String> appNameCache = new java.util.concurrent.ConcurrentHashMap<>();
-    private static final Map<String, JSONObject> recentBuffer = Collections.synchronizedMap(
-        new LinkedHashMap<String, JSONObject>(MAX_BUFFER + 16, 0.75f, false) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<String, JSONObject> eldest) {
-                return size() > MAX_BUFFER;
-            }
-        }
-    );
     private static final Map<String, Notification.Action> replyActionCache = Collections.synchronizedMap(
-        new LinkedHashMap<String, Notification.Action>(MAX_BUFFER + 16, 0.75f, false) {
+        new LinkedHashMap<String, Notification.Action>(MAX_REPLY_CACHE + 16, 0.75f, false) {
             @Override
             protected boolean removeEldestEntry(Map.Entry<String, Notification.Action> eldest) {
-                return size() > MAX_BUFFER;
+                return size() > MAX_REPLY_CACHE;
             }
         }
     );
@@ -54,14 +55,21 @@ public class AgentNotificationListener extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         instance = this;
+        NotificationOutboxStore.ensureLoaded(getApplicationContext());
+        boolean enqueuedAny = false;
         try {
             StatusBarNotification[] active = getActiveNotifications();
             if (active != null) {
                 for (StatusBarNotification sbn : active) {
-                    recordPassive(sbn, true);
+                    if (recordPassive(sbn, true) != null) {
+                        enqueuedAny = true;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
+        if (enqueuedAny || NotificationOutboxStore.pendingCount(getApplicationContext()) > 0) {
+            AgentForegroundService.scheduleNotificationOutboxFlush(getApplicationContext());
+        }
         sendBroadcast(new Intent(getPackageName() + ".UPDATE").setPackage(getPackageName()));
     }
 
@@ -70,16 +78,28 @@ public class AgentNotificationListener extends NotificationListenerService {
         if (instance == this) {
             instance = null;
         }
+        try {
+            long now = SystemClock.uptimeMillis();
+            if (Build.VERSION.SDK_INT >= 24 && (lastRebindRequestUptime == 0L || now - lastRebindRequestUptime >= 15_000L)) {
+                lastRebindRequestUptime = now;
+                requestRebind(new ComponentName(getApplicationContext(), AgentNotificationListener.class));
+            }
+        } catch (Throwable ignored) {}
         super.onListenerDisconnected();
     }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         JSONObject item = recordPassive(sbn, true);
-        if (sbn != null && sbn.getPackageName().equals(getPackageName())) {
+        if (sbn != null && getPackageName().equals(sbn.getPackageName())) {
             sendBroadcast(new Intent(getPackageName() + ".UPDATE").setPackage(getPackageName()));
-        } else if (item != null && NightWatchController.isActive()) {
-            NightWatchController.onIncomingNotification(getApplicationContext(), item);
+            return;
+        }
+        if (item != null) {
+            AgentForegroundService.scheduleNotificationOutboxFlush(getApplicationContext());
+            if (NightWatchController.isActive()) {
+                NightWatchController.onIncomingNotification(getApplicationContext(), item);
+            }
         }
     }
 
@@ -88,16 +108,7 @@ public class AgentNotificationListener extends NotificationListenerService {
         if (sbn == null) return;
         String sbnKey = sbn.getKey() != null ? sbn.getKey() : (sbn.getPackageName() + ":" + sbn.getId());
         replyActionCache.remove(sbnKey);
-        synchronized (recentBuffer) {
-            for (JSONObject item : recentBuffer.values()) {
-                if (sbnKey.equals(item.optString("sbn_key"))) {
-                    try {
-                        item.put("active", false);
-                        item.put("can_reply", false);
-                    } catch (Exception ignored) {}
-                }
-            }
-        }
+        NotificationOutboxStore.markRemoved(getApplicationContext(), sbnKey);
     }
 
     private static Notification.Action findReplyAction(Notification notif) {
@@ -115,33 +126,124 @@ public class AgentNotificationListener extends NotificationListenerService {
         return null;
     }
 
+    private static JSONArray extractMessagingStyleMessages(Bundle extras) {
+        JSONArray arr = new JSONArray();
+        if (extras == null) return arr;
+        try {
+            Parcelable[] rawMsgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES);
+            if (rawMsgs == null || rawMsgs.length == 0) return arr;
+            int start = Math.max(0, rawMsgs.length - 12);
+            for (int i = start; i < rawMsgs.length; i++) {
+                if (!(rawMsgs[i] instanceof Bundle)) continue;
+                Bundle b = (Bundle) rawMsgs[i];
+                CharSequence txtCs = b.getCharSequence("text");
+                String txt = txtCs != null ? txtCs.toString().trim() : "";
+                if (txt.isEmpty()) continue;
+                String sender = "";
+                if (Build.VERSION.SDK_INT >= 28) {
+                    try {
+                        Parcelable p = b.getParcelable("sender_person");
+                        if (p instanceof Person) {
+                            CharSequence nameCs = ((Person) p).getName();
+                            if (nameCs != null) sender = nameCs.toString().trim();
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                if (sender.isEmpty()) {
+                    CharSequence sCs = b.getCharSequence("sender");
+                    if (sCs != null) sender = sCs.toString().trim();
+                }
+                long msgTs = b.getLong("time", 0L);
+                JSONObject mObj = new JSONObject();
+                if (!sender.isEmpty()) mObj.put("sender", sender);
+                mObj.put("text", txt.length() > 400 ? txt.substring(0, 400) : txt);
+                if (msgTs > 0L) mObj.put("timestamp_ms", msgTs);
+                arr.put(mObj);
+            }
+        } catch (Throwable ignored) {}
+        return arr;
+    }
+
+    private static JSONArray extractInboxLines(Bundle extras) {
+        JSONArray arr = new JSONArray();
+        if (extras == null) return arr;
+        try {
+            CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+            if (lines == null || lines.length == 0) return arr;
+            int start = Math.max(0, lines.length - 12);
+            for (int i = start; i < lines.length; i++) {
+                if (lines[i] == null) continue;
+                String line = lines[i].toString().trim();
+                if (!line.isEmpty()) {
+                    arr.put(line.length() > 300 ? line.substring(0, 300) : line);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return arr;
+    }
+
     private JSONObject recordPassive(StatusBarNotification sbn, boolean isActive) {
         if (sbn == null) return null;
         try {
             String pkg = sbn.getPackageName();
-            if (pkg == null || pkg.equals(getPackageName()) || pkg.equals("android") || pkg.equals("com.android.systemui")) {
+            if (pkg == null || pkg.equals(getPackageName())) {
                 return null;
             }
             Notification notif = sbn.getNotification();
             if (notif == null) return null;
             Bundle extras = notif.extras;
             if (extras == null) return null;
-            if (sbn.isOngoing() && (extras.containsKey(Notification.EXTRA_PROGRESS) || (notif.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0)) {
-                return null;
-            }
 
+            boolean isOngoing = sbn.isOngoing();
+            boolean hasProgress = extras.containsKey(Notification.EXTRA_PROGRESS) && extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0;
+            boolean isFgSvc = (notif.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0;
+            boolean isGroupSummary = (notif.flags & Notification.FLAG_GROUP_SUMMARY) != 0;
+
+            CharSequence convTitleCs = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE);
             CharSequence titleCs = extras.getCharSequence(Notification.EXTRA_TITLE);
+            CharSequence bigTitleCs = extras.getCharSequence(Notification.EXTRA_TITLE_BIG);
             CharSequence textCs = extras.getCharSequence(Notification.EXTRA_TEXT);
             CharSequence bigTextCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
             CharSequence subTextCs = extras.getCharSequence(Notification.EXTRA_SUB_TEXT);
 
-            String title = titleCs != null ? titleCs.toString().trim() : "";
+            String convTitle = convTitleCs != null ? convTitleCs.toString().trim() : "";
+            String title = !convTitle.isEmpty()
+                ? convTitle
+                : (titleCs != null && titleCs.length() > 0
+                    ? titleCs.toString().trim()
+                    : (bigTitleCs != null ? bigTitleCs.toString().trim() : ""));
             String text = bigTextCs != null && bigTextCs.length() > 0
                 ? bigTextCs.toString().trim()
                 : (textCs != null ? textCs.toString().trim() : "");
             String subText = subTextCs != null ? subTextCs.toString().trim() : "";
 
-            if (title.isEmpty() && text.isEmpty()) return null;
+            JSONArray richMsgs = extractMessagingStyleMessages(extras);
+            JSONArray inboxLines = extractInboxLines(extras);
+
+            if (text.isEmpty() && richMsgs.length() > 0) {
+                JSONObject last = richMsgs.optJSONObject(richMsgs.length() - 1);
+                if (last != null) {
+                    String s = last.optString("sender", "");
+                    String t = last.optString("text", "");
+                    text = s.isEmpty() ? t : (s + ": " + t);
+                }
+            } else if (text.isEmpty() && inboxLines.length() > 0) {
+                text = inboxLines.optString(inboxLines.length() - 1, "");
+            }
+
+            if (title.isEmpty() && text.isEmpty() && richMsgs.length() == 0 && inboxLines.length() == 0) {
+                return null;
+            }
+            // Drop empty container group-summary shells that carry no messages or lines
+            if (isGroupSummary && richMsgs.length() == 0 && inboxLines.length() == 0 && text.isEmpty()) {
+                return null;
+            }
+
+            String appName = resolveAppName(this, pkg);
+            if (NotificationOutboxStore.isHighNoiseSource(pkg, appName, title, text, isOngoing, hasProgress, isFgSvc)) {
+                NotificationOutboxStore.recordNoiseDrop(getApplicationContext());
+                return null;
+            }
 
             String sbnKey = sbn.getKey() != null ? sbn.getKey() : (pkg + ":" + sbn.getId());
             Notification.Action replyAct = isActive ? findReplyAction(notif) : null;
@@ -149,19 +251,8 @@ public class AgentNotificationListener extends NotificationListenerService {
             if (canReply) {
                 replyActionCache.put(sbnKey, replyAct);
             }
-            String dedupKey = pkg + "|" + title + "|" + text;
-            long postTime = sbn.getPostTime() > 0 ? sbn.getPostTime() : System.currentTimeMillis();
-            synchronized (recentBuffer) {
-                JSONObject existing = recentBuffer.get(dedupKey);
-                if (existing != null && Math.abs(postTime - existing.optLong("timestamp_ms", 0L)) < 10_000L) {
-                    existing.put("active", isActive);
-                    existing.put("sbn_key", sbnKey);
-                    existing.put("can_reply", canReply);
-                    return null;
-                }
-            }
 
-            String appName = resolveAppName(this, pkg);
+            long postTime = sbn.getPostTime() > 0 ? sbn.getPostTime() : System.currentTimeMillis();
             String timeStr = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(new Date(postTime));
 
             JSONObject item = new JSONObject();
@@ -169,18 +260,24 @@ public class AgentNotificationListener extends NotificationListenerService {
             item.put("package", pkg);
             item.put("app", appName);
             item.put("title", title);
-            item.put("text", text.length() > 600 ? text.substring(0, 600) : text);
+            if (!convTitle.isEmpty()) item.put("conversation_title", convTitle);
+            item.put("text", text.length() > 800 ? text.substring(0, 800) : text);
             if (!subText.isEmpty()) item.put("sub_text", subText);
+            if (richMsgs.length() > 0) item.put("messages", richMsgs);
+            if (inboxLines.length() > 0) item.put("lines", inboxLines);
+            item.put("group_summary", isGroupSummary);
+            if (sbn.getGroupKey() != null) item.put("group_key", sbn.getGroupKey());
             item.put("time", timeStr);
             item.put("timestamp_ms", postTime);
-            item.put("ongoing", sbn.isOngoing());
+            item.put("ongoing", isOngoing);
             item.put("active", isActive);
             item.put("can_reply", canReply);
 
-            synchronized (recentBuffer) {
-                recentBuffer.remove(dedupKey);
-                recentBuffer.put(dedupKey, item);
+            long seq = NotificationOutboxStore.enqueue(getApplicationContext(), item);
+            if (seq <= 0L) {
+                return null;
             }
+            item.put("seq", seq);
             return item;
         } catch (Throwable ignored) {
             return null;
@@ -266,14 +363,11 @@ public class AgentNotificationListener extends NotificationListenerService {
             } catch (Throwable ignored) {}
         }
 
-        List<JSONObject> snapshot;
-        synchronized (recentBuffer) {
-            snapshot = new ArrayList<>(recentBuffer.values());
-        }
+        List<JSONObject> snapshot = NotificationOutboxStore.getRecentSnapshot(ctx);
         Collections.reverse(snapshot);
 
         String q = filterQuery != null ? filterQuery.trim().toLowerCase(Locale.ROOT) : "";
-        int cap = Math.max(1, Math.min(80, limit > 0 ? limit : 25));
+        int cap = Math.max(1, Math.min(120, limit > 0 ? limit : 40));
         JSONArray out = new JSONArray();
         for (JSONObject obj : snapshot) {
             if (!q.isEmpty()) {

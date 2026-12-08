@@ -1,15 +1,15 @@
 {
-  "version": "4.0.64",
-  "version_name": "4.0.64",
-  "versionName": "4.0.64",
-  "tag_name": "v4.0.64",
-  "version_code": 152,
-  "versionCode": 152,
-  "build": 152,
-  "published_at": "2026-12-07T21:00:00+08:00",
-  "apk_size": 34193606,
-  "sha256": "be8748eda37400a41a82f543b9ca53a664ec19cf8dc08329f87697ce4e91ead8",
+  "version": "4.0.65",
+  "version_name": "4.0.65",
+  "versionName": "4.0.65",
+  "tag_name": "v4.0.65",
+  "version_code": 153,
+  "versionCode": 153,
+  "build": 153,
+  "published_at": "2026-12-08T08:40:00+08:00",
+  "apk_size": 34203230,
+  "sha256": "96751f168fe96583742a1375b842a425ffe7bc95217a8e5cd24a222ea9381f53",
   "download_url": "/proactive-agent/download/proactive-agent.apk",
-  "notes": "v4.0.64 (Build 152) Bug箱全量专项修复：1) 修复定时例程卡死在 queued_catchup 静默漏报问题（daily_time 例程纳入健康巡检、超时 30 分钟独立看门狗告警、expired_skip 与 run_scheduled 显式错误回报）；2) 修复黑板 blackboard(action='post') 静默丢弃 due_iso/scheduled_due_iso/due_at 定时参数；3) 修复安卓虚拟屏 swipe 假成功无位移（改为优先 input -d 同步执行并同步化 injectSwipe）；4) 增强虚拟屏自绘/中文输入框写入（优先焦点节点 A11y ACTION_SET_TEXT，剪贴板粘贴升级 KEYCODE_PASTE + Ctrl+V 双兜底，并在零变化时诚实上报 typed_verified=false）；5) 修复云端桌面滑块验证码无法拖拽问题（安卓接管画布新增拖拽模式与自动水平滑块拖拽+轨迹可视化，服务端 drag 升级为多段拟人平滑轨迹）；6) 优化手机深度休眠后重连自愈（WS 重连与亮屏自动非阻塞预热特权守护进程，RPC 结构化区分 offline_fast_fail 与 rpc_timeout_reconnecting）；7) 纯文本主模型收到工具截图时自动省略多模态附件避免报错，并附加中立 _vision_hint 由主模型自行决定是否调用 subtask 读图。",
-  "body": "v4.0.64 (Build 152) Bug箱全量专项修复：1) 修复定时例程卡死在 queued_catchup 静默漏报问题（daily_time 例程纳入健康巡检、超时 30 分钟独立看门狗告警、expired_skip 与 run_scheduled 显式错误回报）；2) 修复黑板 blackboard(action='post') 静默丢弃 due_iso/scheduled_due_iso/due_at 定时参数；3) 修复安卓虚拟屏 swipe 假成功无位移（改为优先 input -d 同步执行并同步化 injectSwipe）；4) 增强虚拟屏自绘/中文输入框写入（优先焦点节点 A11y ACTION_SET_TEXT，剪贴板粘贴升级 KEYCODE_PASTE + Ctrl+V 双兜底，并在零变化时诚实上报 typed_verified=false）；5) 修复云端桌面滑块验证码无法拖拽问题（安卓接管画布新增拖拽模式与自动水平滑块拖拽+轨迹可视化，服务端 drag 升级为多段拟人平滑轨迹）；6) 优化手机深度休眠后重连自愈（WS 重连与亮屏自动非阻塞预热特权守护进程，RPC 结构化区分 offline_fast_fail 与 rpc_timeout_reconnecting）；7) 纯文本主模型收到工具截图时自动省略多模态附件避免报错，并附加中立 _vision_hint 由主模型自行决定是否调用 subtask 读图。"
+  "notes": "v4.0.65 (Build 153) 通知采集与 AI 触达端到端深度根治（BUG-2026-12-08-01）：1) Android 端源头拦截 NekoBox/VPN/实时网速等高频常驻噪音（终结 54 万条网速通知每 80 秒冲垮内存缓冲导致微信/QQ通知蒸发），同时豁免微信/QQ/短信聊天正文防误杀；2) 完整解析 MessagingStyle(EXTRA_MESSAGES) 与 InboxStyle(EXTRA_TEXT_LINES) 折叠群聊全量发言并标记 folded_count；3) 新增持久化本地 Outbox（NotificationOutboxStore，单调 seq + acked_seq 水位线，容量 400）与 onListenerDisconnected 自动 requestRebind，断网/Doze/杀进程零丢包；4) Android 改为加密 WS 实时增量推送 notification_batch + 服务端 notification_ack 确认，重连自动补传；5) 服务端 NotificationHub 规范化剥离 QQ/微信 `(N条新消息)` 动态标题后缀并自动无损归并历史碎片，容量升至 160 会话×30 条历史；6) 彻底解耦通知触达与空闲门控：活跃对话回合尾段一次增量注入未读通知摘要（零破坏 KV-Cache），并暴露全链路漏斗对账指标。",
+  "body": "v4.0.65 (Build 153) 通知采集与 AI 触达端到端深度根治（BUG-2026-12-08-01）：1) Android 端源头拦截 NekoBox/VPN/实时网速等高频常驻噪音（终结 54 万条网速通知每 80 秒冲垮内存缓冲导致微信/QQ通知蒸发），同时豁免微信/QQ/短信聊天正文防误杀；2) 完整解析 MessagingStyle(EXTRA_MESSAGES) 与 InboxStyle(EXTRA_TEXT_LINES) 折叠群聊全量发言并标记 folded_count；3) 新增持久化本地 Outbox（NotificationOutboxStore，单调 seq + acked_seq 水位线，容量 400）与 onListenerDisconnected 自动 requestRebind，断网/Doze/杀进程零丢包；4) Android 改为加密 WS 实时增量推送 notification_batch + 服务端 notification_ack 确认，重连自动补传；5) 服务端 NotificationHub 规范化剥离 QQ/微信 `(N条新消息)` 动态标题后缀并自动无损归并历史碎片，容量升至 160 会话×30 条历史；6) 彻底解耦通知触达与空闲门控：活跃对话回合尾段一次增量注入未读通知摘要（零破坏 KV-Cache），并暴露全链路漏斗对账指标。"
 }

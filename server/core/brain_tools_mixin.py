@@ -185,6 +185,10 @@ class BrainToolsMixin(StreamPublisherMixin):
                         turn_Contract_Note += '\n\n' + TaskContinuityManager.build_auto_resume_prompt(_auto_resume_spec)
                     elif prev_interrupted_ledger is not None:
                         turn_Contract_Note += TurnLedgerManager.format_interrupted_turn_hint(prev_interrupted_ledger)
+                    if self.hop_depth.get() == 0 and hasattr(self, 'notification_hub') and self.notification_hub is not None:
+                        notif_delta = self.notification_hub.build_turn_delta_hint(max_items=8, mark_delivered=True)
+                        if notif_delta:
+                            turn_Contract_Note += '\n\n' + notif_delta
                     if turn_Contract_Note:
                         last_c = messages[-1].get('content')
                         if isinstance(last_c, str):
