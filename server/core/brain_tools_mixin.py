@@ -186,7 +186,7 @@ class BrainToolsMixin(StreamPublisherMixin):
                     elif prev_interrupted_ledger is not None:
                         turn_Contract_Note += TurnLedgerManager.format_interrupted_turn_hint(prev_interrupted_ledger)
                     if self.hop_depth.get() == 0 and hasattr(self, 'notification_hub') and self.notification_hub is not None:
-                        notif_delta = self.notification_hub.build_turn_delta_hint(max_items=8, mark_delivered=True)
+                        notif_delta, _ = self.notification_hub.format_compact_unread(nb_turn_key, max_items=15, advance=True)
                         if notif_delta:
                             turn_Contract_Note += '\n\n' + notif_delta
                     if turn_Contract_Note:

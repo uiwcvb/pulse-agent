@@ -469,8 +469,11 @@ class CuriosityEngine:
         now_ts: float,
         snooze_min: int | None = None,
         mark_notifs_seen: bool = True,
+        session_key: str = '',
     ) -> dict[str, Any]:
         if mark_notifs_seen:
+            if session_key:
+                self.brain.notification_hub.advance_session_cursor(session_key, channel='curiosity')
             self.brain.notification_hub.mark_curiosity_digest_seen()
         self._advance_coalesced_periodic_work(coalesced, outcome='silent', now_ts=now_ts)
         self._record_silent_episode(plan, target_id, reason[:200], outcome, trace, now_ts)
@@ -641,8 +644,10 @@ class CuriosityEngine:
 
                     if api_key != 'fixture' and b.is_phone_online():
                         await b._poll_and_converge_notifications(timeout=2.5)
-                    notif_digest_md = b.notification_hub.build_curiosity_digest(mark_seen=False)
-                    raw_imp, missing_imp = b.memory_engine.get_personal_impression()
+                    session_key = f'{src}:{target_id}'
+                    compact_notif_txt, _ = b.notification_hub.format_compact_unread(session_key, max_items=15, advance=False)
+                    notif_digest_md = compact_notif_txt
+                    raw_imp, _ = b.memory_engine.get_personal_impression()
                     recent_items = [
                         m for m in self.store.state['messages']
                         if m.get('bot_id', 'companion') == target_id
@@ -669,83 +674,51 @@ class CuriosityEngine:
                     allowed = [name for name in CURIOSITY_SAFE_TOOLS if is_tool_allowed(name, bot_allowed) or name == 'reply']
                     available_tools = [t for t in TOOLS if is_tool_allowed(t['function']['name'], allowed)]
 
-                    opps = b.vault.read('tasks/sniffed_opportunities.md')[:2400]
-                    deadlines = b.vault.read('tasks/active_deadlines.md')[:2400]
-                    routines_md = b.vault.read('playbooks/routines.md')[:2000]
-                    schedule_md = ''
-                    with contextlib.suppress(Exception):
-                        schedule_md = b.vault.read('profile/course_schedule.md')[:3000]
-
-                    deltas_block = b.memory_engine.peek_recent_memory_deltas(limit=8)
                     sql = getattr(self.store, 'sql', None)
                     recent_episodes = sql.list_recent_curiosity_episodes(limit=6) if (sql is not None and hasattr(sql, 'list_recent_curiosity_episodes')) else []
-
-                    recent_digest = [
-                        {
-                            'time': b._fmt_bj(float(m.get('created_at') or 0.0)) if m.get('created_at') else '',
-                            'role': m.get('role', 'user'),
-                            'speaker': '用户' if m.get('role') == 'user' else (m.get('from_bot_name') or bot['name']),
-                            'kind': m.get('kind', 'chat'),
-                            'text': (b._get_llm_history_text(m) if m.get('role') == 'assistant' else m.get('text', ''))[:600],
-                        }
-                        for m in recent_items
-                    ]
-                    missing_hint = ('\n- ' + '\n- '.join(missing_imp[:8])) if missing_imp else '（主要维度已初步记录，可深入细节）'
                     intent_directive = self._format_intent_directive(plan, recent_episodes)
                     periodic_awareness = self._build_periodic_awareness_summary(target_id=target_id, coalesced=coalesced)
 
                     force_ask = bool(plan.get('force_ask_curiosity'))
-                    mode_rules = (
-                        '【好奇心主动提问模式 · 本轮强制发问】：\n'
-                        '- 主人已把好奇心设为主动提问模式：本轮**必须**用 2~4 句自然熟稔的口吻向主人提出**一个明确、具体且带问号（？/?）的问题**，**严禁**调用 `reply(op="silent")` 或输出 `SILENT_OK` 静默跳过。\n'
-                        '- 若周期巡检/通知栏无异常或旧待办已过时，直接略过汇报废话，切入下方的【本轮强制好奇心提问】方向自然聊天并提问；可按需调用 `reply(op="choices", choices=[...])` 提供贴心快捷选项。\n'
-                        if force_ask
-                        else
-                        '【好奇心与主动陪伴原则 · 没事就调用 `reply(op="silent")` 沉默】：\n'
-                        '- 根据下方选定的意图、今日状态、记忆增量、待办与最近触达台账做一次轻量判断。\n'
-                        '- 若没有真正值得告诉用户或温和关心的内容，请立即调用 `reply(op="silent", reason="...", snooze_minutes=0)` 静默结束（或仅输出 `SILENT_OK`），绝不为了凑字数硬聊。\n'
-                        '- 若决定开口：控制在 2~4 句，语气真诚自然、不查户口、不复读报错，可按需调用 `reply(op="choices", choices=[...])` 提供贴心选项。\n'
-                    )
-                    fact_grounding_rules = (
-                        '\n【实时事实与反幻觉铁律（违反即事故）】：\n'
-                        '1. 下方【近期主对话实录（带精确时间）】是最高权威实时真相；凡主人已在主对话中更正过的账目/域名/地点/计划，一律以主对话最新表述为准，严禁复读旧档案里的过时内容！\n'
-                        '2. 严禁虚构或臆测主人此刻的物理位置、交通工具（如列车/车厢广播/到站提醒）、教室或天气现场旁白；除非最近 2 小时主对话或实时通知里明确写明，否则绝不允许自行编造场景！\n'
-                        '3. 对照当前北京时间，凡日期早于今天的车次、行程、提醒一律视为已过期，禁止当作当前正在发生的事件播报。\n'
-                    )
-                    sys_prompt = (
-                        b.harness.static_system_instructions(b.memory_engine.build_static_pinned_block()) + '\n\n'
-                        '你的设定：' + b.persona() + '\n\n' + mode_rules + fact_grounding_rules
-                    )
-                    from core.memory_consolidation_v3 import build_unified_core_memory_block, verify_before_act_recall
-                    core_l0_block = build_unified_core_memory_block(b.memory_engine, max_total_chars=3400)
-                    recent_probe_q = ' '.join(
-                        str(d.get('text') or '')[:120] for d in recent_digest[-4:]
-                    ).strip() or str(plan.get('reason') or '')
-                    preflight_recall = verify_before_act_recall(
-                        b.memory_engine, b.vault, recent_probe_q, bot_id=target_id, limit=6,
-                    )
-                    user_trigger = (
-                        '当前时间：' + b._fmt_bj(now_ts) + ' (' + now_iso() + ')\n'
-                        + intent_directive + '\n\n'
-                        + '【近期主对话实录（最高优先级实时事实，必须先读再开口，严禁与其中最新更正冲突）】：\n'
-                        + json.dumps(recent_digest, ensure_ascii=False) + '\n\n'
-                        + (core_l0_block + '\n\n' if core_l0_block else '')
-                        + (preflight_recall + '\n\n' if preflight_recall else '')
-                        + (periodic_awareness + '\n\n' if periodic_awareness else '')
-                        + (deltas_block + '\n\n' if deltas_block else '')
-                        + '【手机通知栏积攒摘要】：\n' + notif_digest_md + '\n\n'
-                        + '个人印象档案（历史参考，若与上方 L0 核心大脑或主对话冲突以后者为准；严禁问档案里已记录过的问题）：\n' + raw_imp[:4000] + '\n\n'
-                        + '尚未了解的个人印象维度（开口前须先核对上方档案确认真的未知）：' + missing_hint + '\n\n'
-                        + '课表：\n' + (schedule_md or '（未记录）') + '\n\n'
-                        + '待确认截止事项（仅参考未过期条目）：\n' + deadlines + '\n\n'
-                        + '常驻例行：\n' + routines_md + '\n\n'
-                        + '待办机会池：\n' + opps
-                    )
+                    # Continue directly in the main conversation context (reusing compressed history + KV-cache prefix)
+                    # instead of spawning an isolated zero-cache curiosity session!
+                    base_msgs: list[dict[str, Any]] = []
+                    if hasattr(b, '_build_turn_messages_and_tools'):
+                        try:
+                            base_msgs, _, _, _ = await b._build_turn_messages_and_tools(target_id, src, bot)
+                        except Exception:
+                            base_msgs = []
+                    if not base_msgs:
+                        base_msgs = [{
+                            'role': 'system',
+                            'content': b.harness.static_system_instructions(b.memory_engine.build_static_pinned_block()) + '\n\n你的设定：' + b.persona(),
+                        }]
 
-                    messages: list[dict[str, Any]] = [
-                        {'role': 'system', 'content': sys_prompt},
-                        {'role': 'user', 'content': user_trigger},
-                    ]
+                    header_line = (
+                        f'[定时延续 {b._fmt_bj(now_ts)} · 主动提问模式：延续当前主对话自然问主人一个具体问题（带问号），禁止静默]'
+                        if force_ask
+                        else f'[定时延续 {b._fmt_bj(now_ts)} · 延续当前主对话检查新情况；有重要事项直接提醒，无事调 reply(op="silent") 不打扰]'
+                    )
+                    trigger_parts = [header_line]
+                    if compact_notif_txt:
+                        trigger_parts.append(compact_notif_txt)
+                    if periodic_awareness:
+                        trigger_parts.append(periodic_awareness)
+                    if intent_directive:
+                        trigger_parts.append(intent_directive)
+                    user_trigger = '\n\n'.join(trigger_parts)
+
+                    messages: list[dict[str, Any]] = list(base_msgs)
+                    if messages and messages[-1].get('role') == 'user':
+                        prev_c = messages[-1].get('content')
+                        if isinstance(prev_c, str):
+                            messages[-1] = {**messages[-1], 'content': prev_c + '\n\n' + user_trigger}
+                        elif isinstance(prev_c, list):
+                            messages[-1] = {**messages[-1], 'content': list(prev_c) + [{'type': 'text', 'text': '\n\n' + user_trigger}]}
+                        else:
+                            messages.append({'role': 'user', 'content': user_trigger})
+                    else:
+                        messages.append({'role': 'user', 'content': user_trigger})
                     trace: list[dict[str, Any]] = []
                     cur_accumulated: list[str] = []
                     cur_mm_frame: dict[str, Any] | None = None
@@ -783,7 +756,7 @@ class CuriosityEngine:
                             return self._finalize_silent(
                                 plan=plan, target_id=target_id, reason=silent_reason_saved,
                                 outcome='silent', coalesced=coalesced, trace=trace, now_ts=now_ts,
-                                snooze_min=silent_snooze_saved,
+                                snooze_min=silent_snooze_saved, session_key=session_key,
                             )
                         if all(c['function']['name'] in ('present_choices', 'reply') for c in batch_c) and cur_accumulated:
                             break
@@ -813,7 +786,7 @@ class CuriosityEngine:
                         return self._finalize_silent(
                             plan=plan, target_id=target_id, reason=(text or silent_reason_saved)[:120],
                             outcome='silent', coalesced=coalesced, trace=trace, now_ts=now_ts,
-                            snooze_min=silent_snooze_saved,
+                            snooze_min=silent_snooze_saved, session_key=session_key,
                         )
 
                     if not text and (trace or b.choices_var.get()):
@@ -835,6 +808,7 @@ class CuriosityEngine:
                             return self._finalize_silent(
                                 plan=plan, target_id=target_id, reason=text[:120],
                                 outcome='silent', coalesced=coalesced, trace=trace, now_ts=now_ts,
+                                session_key=session_key,
                             )
 
                     # Zero canned fallback on empty model output!
@@ -859,6 +833,7 @@ class CuriosityEngine:
                     else:
                         next_gap_min = cur_min
 
+                    b.notification_hub.advance_session_cursor(session_key, channel='curiosity')
                     b.notification_hub.mark_curiosity_digest_seen()
                     self._advance_coalesced_periodic_work(coalesced, outcome='sent', now_ts=now_ts)
                     b._finish_curiosity_cycle('emitted', target_id, text[:120], snooze_min=next_gap_min)

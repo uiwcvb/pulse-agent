@@ -147,7 +147,7 @@ def test_probe_3_120_burst_idempotency_and_pipeline_accounting(tmp_path: Path):
 
 
 def test_probe_4_active_chat_delta_breaks_idle_gate_deadlock(tmp_path: Path):
-    """Active user turns receive newly arrived notifications one-shot even when idle gate is never satisfied."""
+    """Minimal-token `[新通知]` block with per-session cursor breaks idle deadlock and avoids duplicate injection."""
     store, _, hub = _make_hub(tmp_path)
     store.state['last_user'] = time.time() - 5.0  # User actively chatting!
     hub.ingest_raw_notifications([
@@ -161,15 +161,57 @@ def test_probe_4_active_chat_delta_breaks_idle_gate_deadlock(tmp_path: Path):
         }
     ], from_push=True, max_seq=10)
 
-    delta_turn_1 = hub.build_turn_delta_hint(max_items=8, mark_delivered=True)
-    assert '<phone_notifications_delta' in delta_turn_1
+    delta_turn_1 = hub.build_turn_delta_hint(max_items=8, mark_delivered=True, session_key='phone:companion')
+    assert '[新通知]' in delta_turn_1
     assert '信工俱乐部' in delta_turn_1
     assert '一教213答疑' in delta_turn_1
+    assert 'add_filter' in delta_turn_1
 
-    # Second turn with no new notifications produces empty delta (zero repeated token burn)
-    delta_turn_2 = hub.build_turn_delta_hint(max_items=8, mark_delivered=True)
+    # Second turn in the same session with no new notifications produces empty delta (0 tokens)
+    delta_turn_2 = hub.build_turn_delta_hint(max_items=8, mark_delivered=True, session_key='phone:companion')
     assert delta_turn_2 == ''
-    assert hub.get_pipeline_metrics()['delivered_to_chat'] == 1
+    # Another independent session/bot still sees it via its own cursor (zero cross-session clobbering!)
+    delta_other_session = hub.build_turn_delta_hint(max_items=8, mark_delivered=True, session_key='pc:companion')
+    assert '信工俱乐部' in delta_other_session
+    assert hub.get_pipeline_metrics()['delivered_to_chat'] == 2
+
+
+def test_probe_7_curiosity_continues_main_conversation_with_shared_cursor(tmp_path: Path):
+    """Periodic curiosity continues the main conversation history directly (no isolated session) and shares the unified notification cursor."""
+    import asyncio
+    app = create_app(data_dir=tmp_path / 'cur_main_ctx', scheduler=False)
+    store = app.state.store
+    brain = app.state.brain
+    store.update_config({'small_brain': {'api_key': 'test-key', 'model': 'deepseek-v4-1-flash-1017'}, 'default_model': 'deepseek-v4-1-flash-1017'})
+    store.message('user', '明天上午一教有没有课？', bot_id='companion', source='phone')
+    store.message('assistant', '课表上午没课，有事我随时提醒你喵。', bot_id='companion', source='phone', llm_text='课表上午没课，有事我随时提醒你喵。')
+    brain.notification_hub.ingest_raw_notifications([{
+        'seq': 1,
+        'package': 'com.tencent.mm',
+        'app': '微信',
+        'title': '信工俱乐部',
+        'text': '杨镇银: 明天上午一教213答疑',
+        'timestamp_ms': int(time.time() * 1000),
+    }])
+
+    captured: list[list[dict]] = []
+
+    async def fake_complete_silent(messages, tools=None, big=False, bot_id=None, tool_choice=None):
+        captured.append(list(messages))
+        return {'role': 'assistant', 'content': '主人，信工俱乐部刚发通知明天上午一教213答疑喵！'}
+
+    brain.llm.complete_silent = fake_complete_silent
+    res = asyncio.run(brain.curiosity(manual=True, bot_id='companion', source='phone'))
+    assert res and captured
+    sent_msgs = captured[0]
+    # Must contain actual main conversation history (continuing main dialog, not a fresh 2-message silo!)
+    assert len(sent_msgs) >= 4
+    assert any('明天上午一教有没有课' in str(m.get('content', '')) for m in sent_msgs)
+    assert '[新通知]' in str(sent_msgs[-1].get('content', ''))
+    assert '一教213答疑' in str(sent_msgs[-1].get('content', ''))
+    # Unified cursor is now advanced -> immediate next chat turn won't re-inject the same notification
+    next_delta, cnt = brain.notification_hub.format_compact_unread('phone:companion', advance=False)
+    assert cnt == 0 and next_delta == ''
 
 
 def test_probe_5_adversarial_filter_zero_false_positives_on_im(tmp_path: Path):

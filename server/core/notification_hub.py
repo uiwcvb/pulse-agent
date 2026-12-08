@@ -155,11 +155,40 @@ class NotificationHub:
                 'delivered_to_chat': 0,
                 'delivered_to_curiosity': 0,
                 'last_ack_seq': 0,
+                'next_hub_seq': 1,
                 'last_ingest_at': 0.0,
                 'last_push_at': 0.0,
                 'phone_metrics': {},
             }
+        if not isinstance(s.get('notif_session_cursors'), dict):
+            s['notif_session_cursors'] = {}
         self._migrate_fragmented_conversations()
+        self._ensure_hub_seqs()
+
+    def _ensure_hub_seqs(self) -> None:
+        """Ensure every inbox item has a monotonic `hub_seq` for unified per-session cursor reads."""
+        metrics = self.store.state['notification_pipeline_metrics']
+        next_seq = max(1, int(metrics.get('next_hub_seq') or 1))
+        inbox = self.store.state.get('notification_inbox') or []
+        changed = False
+        for it in inbox:
+            if not isinstance(it, dict):
+                continue
+            cur = int(it.get('hub_seq') or 0)
+            if cur <= 0:
+                it['hub_seq'] = next_seq
+                next_seq += 1
+                changed = True
+            elif cur >= next_seq:
+                next_seq = cur + 1
+        if changed or int(metrics.get('next_hub_seq') or 0) != next_seq:
+            metrics['next_hub_seq'] = next_seq
+
+    def _alloc_hub_seq(self) -> int:
+        metrics = self.store.state['notification_pipeline_metrics']
+        seq = max(1, int(metrics.get('next_hub_seq') or 1))
+        metrics['next_hub_seq'] = seq + 1
+        return seq
 
     def _migrate_fragmented_conversations(self) -> None:
         """One-time lossless merge for existing inbox entries fragmented by `(N条新消息)` suffixes."""
@@ -557,6 +586,7 @@ class NotificationHub:
                     existing_conv['seen_by_curiosity'] = False
                     existing_conv['seen_by_ai'] = False
                     existing_conv['delivered_to_chat'] = False
+                    existing_conv['hub_seq'] = self._alloc_hub_seq()
                     existing_conv['unread_count'] = int(existing_conv.get('unread_count') or 0) + 1
                     updated_count += 1
                     new_vault_lines.append(f'- `{time_bj}` **[{app_name}] {norm_title}**：{line_text[:400]}')
@@ -567,6 +597,7 @@ class NotificationHub:
                         'sbn_key': sbn_key,
                         'can_reply': can_reply,
                         'last_seq': seq_val,
+                        'hub_seq': self._alloc_hub_seq(),
                         'package': pkg,
                         'app': app_name,
                         'title': norm_title,
@@ -676,50 +707,93 @@ class NotificationHub:
         self.store.save()
         return {'ok': True, 'cleared': before - len(self.store.state['notification_inbox']), 'remaining': len(self.store.state['notification_inbox'])}
 
-    def build_turn_delta_hint(self, max_items: int = 8, max_age_hours: float = 12.0, mark_delivered: bool = True) -> str:
-        """
-        Build a compact, one-shot delta hint of newly arrived phone notifications for an active user turn.
-        Appended to the user message tail (never system prompt) so KV-cache prefix stays 100% intact
-        and active chats are never blind to incoming WeChat/QQ/SMS alerts (`BUG-2026-12-08-01`).
-        """
+    def peek_unread_for_session(self, session_key: str, max_items: int = 15, max_age_hours: float = 12.0) -> tuple[list[dict[str, Any]], int]:
+        """Return `(items, max_hub_seq)` newer than `session_key`'s cursor (unified, zero boolean-flag clash)."""
         self._ensure_initialized()
+        cursors: dict[str, int] = self.store.state.setdefault('notif_session_cursors', {})
+        cursor = int(cursors.get(session_key) or 0)
         inbox: list[dict[str, Any]] = self.store.state.get('notification_inbox', [])
         now_ts = time.time()
         cutoff = now_ts - max_age_hours * 3600.0
         fresh: list[dict[str, Any]] = []
+        max_seq = cursor
         for item in reversed(inbox):
             if not isinstance(item, dict) or self.match_filter(item) is not None:
                 continue
-            if item.get('delivered_to_chat') or item.get('seen_by_ai'):
+            hseq = int(item.get('hub_seq') or 0)
+            if hseq <= cursor:
                 continue
             if float(item.get('timestamp') or 0.0) < cutoff:
                 continue
+            if hseq > max_seq:
+                max_seq = hseq
             fresh.append(item)
-            if len(fresh) >= max(1, min(15, max_items)):
+            if len(fresh) >= max(1, min(25, max_items)):
                 break
+        fresh.reverse()
+        return fresh, max_seq
+
+    def advance_session_cursor(self, session_key: str, target_seq: int | None = None, *, channel: str = 'chat') -> int:
+        """Advance `session_key`'s notification cursor cleanly after delivery/consumption."""
+        self._ensure_initialized()
+        cursors: dict[str, int] = self.store.state.setdefault('notif_session_cursors', {})
+        if target_seq is None:
+            inbox = self.store.state.get('notification_inbox') or []
+            target_seq = max((int(it.get('hub_seq') or 0) for it in inbox if isinstance(it, dict)), default=0)
+        prev = int(cursors.get(session_key) or 0)
+        if target_seq > prev:
+            cursors[session_key] = int(target_seq)
+            self.store.save()
+        return int(cursors.get(session_key) or 0)
+
+    def format_compact_unread(
+        self,
+        session_key: str,
+        *,
+        max_items: int = 15,
+        max_age_hours: float = 12.0,
+        advance: bool = True,
+    ) -> tuple[str, int]:
+        """
+        Minimal-token notification block appended to user/scheduled turns:
+        zero verbose boilerplate, zero XML clutter, unified per-session cursor,
+        plus one short line reminding AI it can add filters for recurring junk.
+        """
+        fresh, max_seq = self.peek_unread_for_session(session_key, max_items=max_items, max_age_hours=max_age_hours)
         if not fresh:
-            return ''
-
-        lines = ['<phone_notifications_delta note="以下为本轮前手机新收到的未读通知增量（仅附带一次，不代表必须打断用户；若与用户当前问题相关或涉及重要答辩/日程/截止/调课请主动告知）">']
-        for it in reversed(fresh):
-            app_lbl = it.get('app') or it.get('package') or '应用'
-            title_lbl = it.get('title') or '通知'
-            hist = it.get('history') or [it.get('text') or '']
-            fold_note = f' ⚠️系统折叠{it.get("folded_count")}条未全展开' if it.get('has_unexpanded_fold') else ''
+            return '', 0
+        lines = ['[新通知]']
+        for it in fresh:
+            app_lbl = str(it.get('app') or it.get('package') or '应用').strip()
+            title_lbl = str(it.get('title') or '').strip()
+            head = f'{app_lbl}·{title_lbl}' if title_lbl and title_lbl != app_lbl else app_lbl
+            hhmm = str(it.get('time_bj') or '')[11:16]
+            hist = it.get('history') or []
             if len(hist) > 1:
-                body = ' ； '.join(h[:120] for h in hist[-3:])
-                lines.append(f'- [{app_lbl}] {title_lbl}（{len(hist)}条{fold_note}）：{body}')
+                body = ' / '.join(re.sub(r'^\[\d{2}:\d{2}\]\s*', '', str(h))[:90] for h in hist[-3:])
+                lines.append(f'{head} {hhmm}({len(hist)}条): {body}')
             else:
-                lines.append(f'- [{app_lbl}] {title_lbl} ({str(it.get("time_bj") or "")[-8:]}{fold_note})：{str(it.get("text") or "")[:180]}')
-            if mark_delivered:
-                it['delivered_to_chat'] = True
-        lines.append('</phone_notifications_delta>')
+                lines.append(f'{head} {hhmm}: {str(it.get("text") or "")[:140]}')
+        lines.append('(若判断某类以后都是垃圾通知，可用 phone(op="notifications", action="add_filter") 屏蔽)')
 
-        if mark_delivered:
+        if advance:
+            self.advance_session_cursor(session_key, max_seq)
+            for it in fresh:
+                it['delivered_to_chat'] = True
             metrics = self.store.state['notification_pipeline_metrics']
             metrics['delivered_to_chat'] = int(metrics.get('delivered_to_chat') or 0) + len(fresh)
             self.store.save()
-        return '\n'.join(lines)
+        return '\n'.join(lines), len(fresh)
+
+    def build_turn_delta_hint(self, max_items: int = 15, max_age_hours: float = 12.0, mark_delivered: bool = True, session_key: str = 'phone:companion') -> str:
+        """Backward-compatible wrapper returning the minimal-token `[新通知]` block."""
+        txt, _ = self.format_compact_unread(
+            session_key,
+            max_items=max_items,
+            max_age_hours=max_age_hours,
+            advance=mark_delivered,
+        )
+        return txt
 
     def build_curiosity_digest(self, mark_seen: bool = True) -> str:
         """
